@@ -239,3 +239,9 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-LOG-006 | femux-log `metrics::tests::log_006_histograms_report_percentiles_and_reset`, `tests::log_006_metrics_records_carry_counters_timings_and_readings`; femux-cli `logging::log_006_debug_mode_writes_metrics` (`metrics` in debug mode only) | pass |
 | REQ-LOG-007 | femux-cli `logging::log_007_snapshot_writes_the_state_as_one_record`; femux-client `ui_debug::log_007_the_palette_offers_debug_snapshot` (`femux debug snapshot`, the palette's `debug snapshot`) | pass |
 | REQ-LOG-008 | femux-cli `debug::tests::log_008_filters_globs_and_durations`, `logging::log_008_tail_filters_and_passes_json_through` (`femux debug tail`) | pass |
+
+## 0.11.3
+
+| Requirement | Tests | Status |
+| --- | --- | --- |
+| REQ-PLUG-004 (`git`: worktrees never nest; `git rm` refuses one that holds another) | femux-cli `plugins08::git_worktrees_do_not_nest_and_rm_keeps_a_nested_one` | pass |

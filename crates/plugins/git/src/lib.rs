@@ -70,6 +70,17 @@ fn worktrees(root: &Path) -> Result<Vec<(PathBuf, Option<String>)>, String> {
     Ok(out)
 }
 
+/// The repository's main worktree, also from inside a linked one: a worktree made there would
+/// otherwise nest, and removing the outer one would delete it. Where git names no main
+/// checkout (a bare repository), the top level of `dir`.
+fn main_root(dir: &Path) -> Result<PathBuf, String> {
+    let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?);
+    // `.git` is a file in a linked worktree, and also in a submodule, whose list starts with
+    // its git directory: only a path that is a checkout counts.
+    let main = worktrees(&top)?.into_iter().next().map(|(p, _)| p);
+    Ok(main.filter(|p| p.join(".git").exists()).unwrap_or(top))
+}
+
 /// `.worktrees/` stays out of `git status` (in `info/exclude`, not the user's .gitignore).
 fn exclude_worktrees(root: &Path) -> Result<(), String> {
     let common = git(root, &["rev-parse", "--git-common-dir"])?;
@@ -93,7 +104,7 @@ fn exclude_worktrees(root: &Path) -> Result<(), String> {
 }
 
 struct Ctx {
-    /// The repository's top level.
+    /// The repository's main worktree.
     root: PathBuf,
     session: String,
 }
@@ -122,7 +133,7 @@ fn context(input: &CliInput, core: &mut dyn CliCore) -> Result<Ctx, String> {
         .filter(|d| !d.as_os_str().is_empty())
         .or_else(|| std::env::current_dir().ok())
         .ok_or("no directory")?;
-    let root = PathBuf::from(git(&dir, &["rev-parse", "--show-toplevel"])?);
+    let root = main_root(&dir)?;
     let session = match (input.value("session"), here) {
         (Some(s), _) => s.to_owned(),
         (None, Some(i)) => i.session,
@@ -318,8 +329,21 @@ impl CliPlugin for Cli {
             "git rm" => {
                 let branch = &input.args[0];
                 let path = worktree_path(&ctx.root, branch);
-                if !worktrees(&ctx.root)?.into_iter().any(|(p, _)| p == path) {
+                let known = worktrees(&ctx.root)?;
+                if !known.iter().any(|(p, _)| *p == path) {
                     return Err(format!("no worktree for {branch} at {}", path.display()));
+                }
+                // git would delete it along with this one, uncommitted work included, and
+                // `git status` does not show it (femux before 0.11.3 could nest them).
+                if let Some((inner, _)) = known
+                    .iter()
+                    .find(|(p, _)| *p != path && p.starts_with(&path) && p.exists())
+                {
+                    return Err(format!(
+                        "another worktree is inside it: {0}; move it out first (git worktree move) \
+                         or remove it (git worktree remove {0})",
+                        inner.display()
+                    ));
                 }
                 if !input.flag("force") && !git(&path, &["status", "--porcelain"])?.is_empty() {
                     return Err(format!(

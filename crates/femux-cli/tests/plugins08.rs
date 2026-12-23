@@ -91,6 +91,69 @@ fn git_worktree_tabs_open_list_and_go() {
     assert_eq!(env.json(&["ls"])["sessions"][0]["tabs"], 1);
 }
 
+/// `femux git tab` inside a worktree puts the new one beside it, not in it, and `femux git rm`
+/// never deletes a worktree nested in the one it removes, `--force` or not.
+#[test]
+fn git_worktrees_do_not_nest_and_rm_keeps_a_nested_one() {
+    let env = Env::new();
+    let repo = env.dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let repo = repo.canonicalize().unwrap();
+    env.run(&["daemon"]);
+    // The pane's directory decides the repository: a session inside the worktree.
+    let run = |session: &str, args: &[&str]| {
+        let out = env
+            .cmd(&[&["--json", "git"][..], args, &["--session", session]].concat())
+            .current_dir(repo.join(".worktrees/outer"))
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    std::fs::create_dir_all(repo.join(".worktrees")).unwrap();
+    git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "outer", ".worktrees/outer"],
+    );
+    env.run(&["new", "s", "--root", repo.to_str().unwrap()]);
+    let v = run("s", &["tab", "beside"]);
+    let beside = repo.join(".worktrees/beside");
+    assert_eq!(v["worktree"], beside.to_str().unwrap(), "{v}");
+    let list = run("s", &["tabs"]);
+    assert_eq!(list["worktrees"].as_array().unwrap().len(), 2, "{list}");
+
+    // One nested by an older femux, with work in it that `git status` does not show.
+    let outer = repo.join(".worktrees/outer");
+    git(
+        &outer,
+        &["worktree", "add", "-q", "-b", "inner", ".worktrees/inner"],
+    );
+    let work = outer.join(".worktrees/inner/work.txt");
+    std::fs::write(&work, "uncommitted").unwrap();
+    for args in [&["rm", "outer"][..], &["rm", "outer", "--force"]] {
+        let e = run("s", args);
+        assert!(
+            e["error"].as_str().unwrap().contains(".worktrees/inner"),
+            "{e}"
+        );
+        assert!(work.exists());
+    }
+    // With the nested one gone, it goes too.
+    git(
+        &repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            ".worktrees/outer/.worktrees/inner",
+        ],
+    );
+    let gone = run("s", &["rm", "outer"]);
+    assert_eq!(gone["branch"], "outer", "{gone}");
+    assert!(!outer.exists() && beside.exists());
+}
+
 #[test]
 fn broadcast_on_types_into_every_pane() {
     let env = Env::new();
