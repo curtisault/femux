@@ -378,15 +378,32 @@ fn spawn_daemon(server: &str, socket: &Path) -> io::Result<()> {
             Ok(())
         });
     }
-    cmd.spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut child = cmd.spawn()?;
+    let mut deadline = Instant::now() + Duration::from_secs(5);
+    let mut exited = false;
     while !running(socket) {
+        if !exited && child.try_wait()?.is_some() {
+            // Another process may have started one first: give its socket a moment.
+            exited = true;
+            deadline = Instant::now() + Duration::from_millis(500);
+        }
         if Instant::now() > deadline {
-            return Err(io::Error::other("the daemon did not start"));
+            return Err(io::Error::other(why_not_started(server, child.id())));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+/// Why the daemon with this pid did not start: the last problem it logged, and the log.
+fn why_not_started(server: &str, pid: u32) -> String {
+    let log = femux_log::path(server);
+    let said = femux_log::read_all(&log)
+        .iter()
+        .rfind(|r| r["pid"] == pid && matches!(r["level"].as_str(), Some("warn" | "error")))
+        .and_then(|r| r["msg"].as_str().map(|m| format!(": {m}")))
+        .unwrap_or_default();
+    format!("the daemon did not start{said} (log: {})", log.display())
 }
 
 fn run_daemon(server: &str, socket: PathBuf, cfg: &Config, plugins: Vec<Plugin>) -> io::Result<()> {

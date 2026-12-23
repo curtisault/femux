@@ -60,6 +60,7 @@ Layer rules:
 - REQ-ARCH-002: Every client, the CLI and every plugin MUST communicate with the daemon only through the protocol in §4.
 - REQ-ARCH-003: The client MUST be restartable and upgradable while panes keep running.
 - REQ-ARCH-004: A single `femux` binary ships; `femux daemon` runs the server, plain `femux` attaches and starts a daemon if none is running.
+  Note (0.11.4): when the daemon it starts exits instead, the command fails within about half a second with the last problem that daemon logged and the path of the log.
 
 ---
 
