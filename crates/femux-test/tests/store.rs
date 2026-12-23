@@ -330,6 +330,14 @@ async fn store_005_reruns_are_staggered() {
     wait_started(&mut c, &panes[0]).await;
     // The second re-run waits one stagger after the first.
     assert_eq!(info(&mut c, &panes[1]).await.pid, 0, "started too early");
+    // Nothing to signal yet: refused, not sent to the daemon's own process group (REQ-PTY-004).
+    let r = c
+        .call(PaneSignal {
+            pane_id: panes[1].clone(),
+            sig: Signal::Sigwinch,
+        })
+        .await;
+    assert!(r.unwrap_err().message.contains("no process"));
     wait_started(&mut c, &panes[1]).await;
     assert!(started.elapsed() >= Duration::from_millis(1400));
 }

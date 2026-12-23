@@ -72,6 +72,7 @@ Layer rules:
 - REQ-PTY-003: Pane output MUST be read on a dedicated task and fed to that pane's VT without blocking other panes.
 - REQ-PTY-004: Signals (`SIGINT`, `SIGTERM`, `SIGKILL`, `SIGHUP`, `SIGWINCH`) MUST be deliverable via `pane.signal`.
   Note: signals go to the pane's foreground process group, as if typed at the terminal.
+  Note (0.11.3): a pane whose process has not started yet (a staggered re-run, REQ-STORE-005) has no process group, so `pane.signal` answers an error.
 - REQ-PTY-005: Pane IDs are ULIDs and MUST be stable across daemon restarts when restore is enabled.
   Note: ids are ULIDs from 0.1.0; with restore enabled, sessions, tabs and panes come back with their saved ids (0.3.0).
 - REQ-PTY-006: Environment passed to a pane MUST be filtered by `[env] allow` before persistence; the live environment is unfiltered.
