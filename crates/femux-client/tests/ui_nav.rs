@@ -247,3 +247,38 @@ async fn ui_041_pane_navigator_previews_panes_live_and_goes_to_them() {
     })
     .await;
 }
+
+/// A name already taken: the bar says so, and the client stays on its own session.
+#[tokio::test(flavor = "multi_thread")]
+async fn ui_040_a_refused_rename_or_new_session_says_so() {
+    let mut d = Drive::with(ClientConfig::default(), vec![], 120, 30).await;
+    let pane = d.pane.clone();
+    d.wait_pane_text(&pane, "$").await;
+    d.obs.new_session("infra").await;
+    d.press_all(&["ctrl+space", "s"]).await;
+    pump(&mut d).await;
+    select(&mut d, &NavTarget::Session("s".into())).await;
+    d.press_all(&["r", "backspace"]).await;
+    d.type_text("infra").await;
+    d.press("enter").await;
+    pump(&mut d).await;
+    assert_eq!(d.app.model.session, "s");
+    let said = d.app.message.clone().unwrap_or_default();
+    assert!(
+        said.contains("infra") && said.contains("exists"),
+        "{said:?}"
+    );
+    // A new tab opens here, not in the session that has the name.
+    d.press("q").await;
+    d.press_all(&["ctrl+space", "t"]).await;
+    d.until("a second tab", |a| a.model.tabs.len() == 2).await;
+    // A new session with a taken name, from the navigator.
+    d.press_all(&["ctrl+space", "s"]).await;
+    pump(&mut d).await;
+    d.press("n").await;
+    d.type_text("infra").await;
+    d.press("enter").await;
+    pump(&mut d).await;
+    let said = d.app.message.clone().unwrap_or_default();
+    assert!(said.contains("exists"), "{said:?}");
+}

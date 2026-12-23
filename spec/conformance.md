@@ -248,3 +248,4 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-PTY-006 (a variable that is not UTF-8; a panicking request fails alone) | femux-cli `binary::pty_006_an_environment_that_is_not_utf8_starts_panes`; femux-daemon `daemon::tests::a_panicking_request_fails_alone_and_leaves_the_lock_usable` | pass |
 | REQ-PTY-004 (a pane with no process yet refuses signals) | femux-daemon `pty::tests::signals_never_go_to_the_daemons_own_group`; femux-test `store::store_005_reruns_are_staggered` | pass |
 | REQ-UI-051 (themes without truecolor) | femux-client `theme::tests::ui_051_themes_stay_readable_in_256_colors`, `theme::tests::nearest_palette_entries` | pass |
+| REQ-UI-040 (refused names are reported; the client stays on its session) | femux-client `ui_nav::ui_040_a_refused_rename_or_new_session_says_so` | pass |

@@ -193,6 +193,10 @@ enum Pending {
     },
     Marks,
     Detach,
+    /// Something the user named or renamed: a refusal shows in the bar.
+    Asked,
+    /// Renaming a session (from, to); the attached one follows once the daemon agrees.
+    RenameSession(String, String),
     Quiet,
 }
 
@@ -1240,6 +1244,11 @@ impl App {
             (Pending::PanelLine(pane), Response::ScrollbackRead(r)) => {
                 self.panel.lines.insert(pane, last_line(&r.lines));
             }
+            (Pending::RenameSession(old, new), _) => {
+                if self.model.session == old {
+                    self.model.session = new;
+                }
+            }
             (Pending::Switch { focus, then_kill }, Response::SessionAttach(a)) => {
                 self.attached(&a, focus, then_kill);
             }
@@ -1281,17 +1290,23 @@ impl App {
                     "enter" => {
                         match what {
                             PromptKind::RenameTab(tab_id) => {
-                                self.quiet(m::TabRename {
-                                    tab_id,
-                                    title: input,
-                                });
+                                self.send(
+                                    m::TabRename {
+                                        tab_id,
+                                        title: input,
+                                    },
+                                    Pending::Asked,
+                                );
                             }
                             PromptKind::NewSession => {
-                                self.quiet(m::SessionCreate {
-                                    name: input,
-                                    root: None,
-                                    file: None,
-                                });
+                                self.send(
+                                    m::SessionCreate {
+                                        name: input,
+                                        root: None,
+                                        file: None,
+                                    },
+                                    Pending::Asked,
+                                );
                             }
                             PromptKind::StartSession { root } => {
                                 self.send(
@@ -1304,13 +1319,13 @@ impl App {
                                 );
                             }
                             PromptKind::RenameSession(old) => {
-                                if old == self.model.session {
-                                    self.model.session = input.clone();
-                                }
-                                self.quiet(m::SessionRename {
-                                    name: old,
-                                    new: input,
-                                });
+                                self.send(
+                                    m::SessionRename {
+                                        name: old.clone(),
+                                        new: input.clone(),
+                                    },
+                                    Pending::RenameSession(old, input),
+                                );
                             }
                         }
                         self.back_to_navigator();
