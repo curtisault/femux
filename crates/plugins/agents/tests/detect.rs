@@ -50,7 +50,23 @@ async fn rig(s: Settings) -> Rig {
         .into_iter()
         .find(|p| std::path::Path::new(p).exists())
         .unwrap();
-    std::fs::copy(shell, bin.path().join("claude")).unwrap();
+    let fake = bin.path().join("claude");
+    std::fs::copy(shell, &fake).unwrap();
+    // macOS kills a copy of a system binary that still carries Apple's platform signature
+    // (exit 137): give the copy an ad-hoc one.
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&fake)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "codesign: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     Rig {
         h,
         c,
