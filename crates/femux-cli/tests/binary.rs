@@ -220,3 +220,19 @@ fn acceptance_0_3_kill_the_daemon_restart_and_the_layout_returns() {
         exit_within(&mut daemon, Duration::from_secs(10)).expect("stopped");
     }
 }
+
+/// A variable that is not UTF-8 in the daemon's environment: sessions still start.
+#[test]
+fn pty_006_an_environment_that_is_not_utf8_starts_panes() {
+    use std::os::unix::ffi::OsStrExt;
+    let env = Env::new();
+    let out = env
+        .cmd(&["daemon"])
+        .env("FEMUX_TEST_BYTES", std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    env.run(&["new", "a"]);
+    env.run(&["new", "b"]);
+    assert!(env.run(&["ls"]).contains("a:"));
+}

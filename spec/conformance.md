@@ -245,3 +245,4 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | Requirement | Tests | Status |
 | --- | --- | --- |
 | REQ-PLUG-004 (`git`: worktrees never nest; `git rm` refuses one that holds another) | femux-cli `plugins08::git_worktrees_do_not_nest_and_rm_keeps_a_nested_one` | pass |
+| REQ-PTY-006 (a variable that is not UTF-8; a panicking request fails alone) | femux-cli `binary::pty_006_an_environment_that_is_not_utf8_starts_panes`; femux-daemon `daemon::tests::a_panicking_request_fails_alone_and_leaves_the_lock_usable` | pass |
