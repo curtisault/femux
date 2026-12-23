@@ -249,3 +249,4 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-PTY-004 (a pane with no process yet refuses signals) | femux-daemon `pty::tests::signals_never_go_to_the_daemons_own_group`; femux-test `store::store_005_reruns_are_staggered` | pass |
 | REQ-UI-051 (themes without truecolor) | femux-client `theme::tests::ui_051_themes_stay_readable_in_256_colors`, `theme::tests::nearest_palette_entries` | pass |
 | REQ-UI-040 (refused names are reported; the client stays on its session) | femux-client `ui_nav::ui_040_a_refused_rename_or_new_session_says_so` | pass |
+| REQ-STORE-004 (a partial restore keeps a copy; an unopenable store is logged) | femux-test `store::store_004_a_partial_restore_keeps_a_copy_of_the_store`; femux-cli `logging::store_001_a_store_that_cannot_be_opened_is_logged` | pass |

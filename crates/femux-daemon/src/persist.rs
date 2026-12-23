@@ -11,7 +11,7 @@ use femux_proto::msg as m;
 use femux_vt::{Cell, Color, attrs};
 
 use crate::bus::{Scope, now_ms};
-use crate::daemon::{CLEAN, Daemon, SpawnOpts, scheme};
+use crate::daemon::{CLEAN, DIRTY, Daemon, SpawnOpts, scheme};
 use crate::layout::{Node, Rect};
 use crate::state::{R, Session, Tab, invalid};
 use crate::store::{PaneRow, SessionRow, Snapshot, Store, TabRow};
@@ -195,6 +195,8 @@ impl Daemon {
                     .msg(format!("snapshot failed: {e}"))
                     .field("error", e.to_string())
                     .emit();
+                // Still unsaved: the next tick tries again.
+                self.mark_dirty(DIRTY);
                 return Err(internal(e));
             }
         }
@@ -222,7 +224,20 @@ impl Daemon {
     /// Returns where an unloadable store was backed up, if it was (REQ-STORE-007).
     pub fn open_store(self: &Arc<Self>) -> Option<PathBuf> {
         let path = self.cfg.db.clone()?;
-        let opened = Store::open(&path, &self.cfg.name).ok()?;
+        let opened = match Store::open(&path, &self.cfg.name) {
+            Ok(o) => o,
+            Err(e) => {
+                femux_log::error("daemon.store", "store.error")
+                    .msg(format!(
+                        "the store {} could not be opened; sessions will not be saved: {e}",
+                        path.display()
+                    ))
+                    .field("path", path.display().to_string())
+                    .field("error", e.to_string())
+                    .emit();
+                return None;
+            }
+        };
         *self.store.lock().unwrap() = Some(opened.store);
         if let Some(saved) = opened.saved {
             let events = saved
@@ -240,16 +255,35 @@ impl Daemon {
                 .collect();
             self.bus.lock().unwrap().seed(saved.seq, events);
             if self.settings.lock().unwrap().restore.enabled {
-                self.restore(saved);
+                let lost = self.restore(saved);
+                if lost > 0 {
+                    self.keep_store_copy(lost);
+                }
             }
         }
         opened.backup
     }
 
+    /// `lost` saved panes did not come back, and the next snapshot replaces the store: keeps a
+    /// copy of it first (REQ-STORE-004).
+    fn keep_store_copy(&self, lost: usize) {
+        let copy = self.store.lock().unwrap().as_ref().map(Store::keep_copy);
+        let what = match copy {
+            Some(Ok(p)) => format!("the saved state is kept in {}", p.display()),
+            Some(Err(e)) => format!("the saved state could not be copied: {e}"),
+            None => return,
+        };
+        femux_log::error("daemon.store", "store.error")
+            .msg(format!("{lost} saved panes could not be restored; {what}"))
+            .field("panes", lost)
+            .emit();
+    }
+
     /// Recreates saved sessions, tabs and panes with their ids (REQ-PTY-005). Panes come back
     /// as shells in their cwd marked `restored`, except those with `restore` set, whose `cmd`
-    /// is re-run, staggered (REQ-STORE-004/005).
-    fn restore(self: &Arc<Self>, saved: Snapshot) {
+    /// is re-run, staggered (REQ-STORE-004/005). Returns how many panes could not come back.
+    fn restore(self: &Arc<Self>, saved: Snapshot) -> usize {
+        let mut lost = 0;
         let stagger = self.settings.lock().unwrap().restore.stagger_ms;
         let mut reruns = 0u64;
         let mut st = self.state.lock().unwrap();
@@ -307,10 +341,16 @@ impl Daemon {
                     }),
                 };
                 let cmd = if rerun { p.cmd.clone() } else { None };
-                if self
-                    .spawn_pane_with(&mut st, &t.id, Path::new(&p.cwd), cmd, p.size, opts)
-                    .is_ok()
-                {
+                let r = self.spawn_pane_with(&mut st, &t.id, Path::new(&p.cwd), cmd, p.size, opts);
+                if let Err((_, e)) = r {
+                    lost += 1;
+                    st.panes.remove(&p.id);
+                    femux_log::error("daemon.store", "store.error")
+                        .pane(&p.id)
+                        .msg(format!("a saved pane could not be restored: {e}"))
+                        .field("error", e)
+                        .emit();
+                } else {
                     // A shell that replaced a command keeps the command for the record only
                     // when it will be re-run; otherwise the pane is just a shell now.
                     if rerun {
@@ -360,6 +400,7 @@ impl Daemon {
         if !st.sessions.is_empty() {
             st.had_session = true;
         }
+        lost
     }
 
     /// `[debug] level` after a reload (REQ-LOG-003): applied only when the file's value changed,

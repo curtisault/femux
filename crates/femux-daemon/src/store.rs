@@ -232,6 +232,19 @@ fn decompress(data: &[u8]) -> Result<Vec<u8>, Error> {
 /// Moves a store that failed to load (and its WAL files) to `session-backups/<ts>.db` next to
 /// it, never replacing an existing backup (REQ-STORE-007).
 fn back_up(path: &Path) -> Result<PathBuf, Error> {
+    let dest = backup_path(path)?;
+    std::fs::rename(path, &dest)?;
+    for ext in ["-wal", "-shm"] {
+        let side = PathBuf::from(format!("{}{ext}", path.display()));
+        if side.exists() {
+            let _ = std::fs::rename(&side, format!("{}{ext}", dest.display()));
+        }
+    }
+    Ok(dest)
+}
+
+/// A name not yet taken in `session-backups/` next to the store, which is created.
+fn backup_path(path: &Path) -> Result<PathBuf, Error> {
     let dir = path
         .parent()
         .unwrap_or(Path::new("."))
@@ -246,13 +259,6 @@ fn back_up(path: &Path) -> Result<PathBuf, Error> {
     while dest.exists() {
         dest = dir.join(format!("{ts}-{n}.db"));
         n += 1;
-    }
-    std::fs::rename(path, &dest)?;
-    for ext in ["-wal", "-shm"] {
-        let side = PathBuf::from(format!("{}{ext}", path.display()));
-        if side.exists() {
-            let _ = std::fs::rename(&side, format!("{}{ext}", dest.display()));
-        }
     }
     Ok(dest)
 }
@@ -327,6 +333,15 @@ impl Store {
             path: path.to_path_buf(),
             server: server.to_owned(),
         })
+    }
+
+    /// Copies the store as it is now to `session-backups/<ts>.db`.
+    pub fn keep_copy(&self) -> Result<PathBuf, Error> {
+        let dest = backup_path(&self.path)?;
+        self.conn
+            .execute("VACUUM INTO ?1", params![dest.to_string_lossy()])?;
+        restrict(&dest);
+        Ok(dest)
     }
 
     pub fn schema_version(&self) -> i64 {
