@@ -111,6 +111,9 @@ pub struct NavState {
     /// `/` is taking the filter text.
     pub filtering: bool,
     pub selected: usize,
+    /// Until the first key: the selection stays on the attached session, or the focused pane,
+    /// while the list loads.
+    pub at_current: bool,
     /// Sessions shown expanded to their tabs (the session navigator; the pane navigator shows
     /// all). Nothing starts expanded: a list of sessions shows sessions.
     pub expanded: BTreeSet<String>,
@@ -119,12 +122,13 @@ pub struct NavState {
 }
 
 impl NavState {
-    pub fn new(kind: NavKind, _current: &str) -> NavState {
+    pub fn new(kind: NavKind) -> NavState {
         NavState {
             kind,
             filter: String::new(),
             filtering: false,
             selected: 0,
+            at_current: true,
             expanded: BTreeSet::new(),
             preview: None,
         }
@@ -566,7 +570,7 @@ mod tests {
     #[test]
     fn ui_040_sessions_expand_to_tabs_and_filter() {
         let d = dir();
-        let mut nav = NavState::new(NavKind::Sessions, "api");
+        let mut nav = NavState::new(NavKind::Sessions);
         // A list of sessions shows sessions: nothing is expanded until `tab` asks.
         let r = rows(&nav, &d, "api");
         assert_eq!(
@@ -615,7 +619,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut nav = NavState::new(NavKind::Sessions, "writing");
+        let mut nav = NavState::new(NavKind::Sessions);
         nav.expanded.insert("writing".into());
         let t = texts(&rows(&nav, &d, "writing"));
         assert!(t.contains(&"  tab 1 fish notes".to_owned()), "{t:#?}");
@@ -656,7 +660,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let nav = NavState::new(NavKind::Panes, "api");
+        let nav = NavState::new(NavKind::Panes);
         let r = rows(&nav, &d, "api");
         let t = texts(&r);
         // Two sessions, three tabs, four panes.
