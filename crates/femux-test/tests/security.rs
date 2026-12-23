@@ -19,12 +19,6 @@ async fn ask_for_clipboard(c: &mut Client, pane: &str, bytes: usize, marker: &st
 
 /// REQ-SEC-002: by default a pane's clipboard read gets an empty clipboard, never the text;
 /// once `femux reload` puts its command in `read_allow`, the newest clipboard text.
-///
-/// Skipped on macOS for now: the allowed read is refused about half the time on the CI
-/// runner, with the shell and every command of the line allowed and the polled foreground
-/// as a fallback, so the cause has to be found on a Mac with the daemon's decision traced
-/// (`clipboard_read_source`). Linux proves the feature meanwhile.
-#[cfg_attr(target_os = "macos", ignore = "flaky on macOS; investigate on a Mac")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sec_002_clipboard_reads_need_read_allow() {
     let dir = tempfile::tempdir().unwrap();
@@ -47,35 +41,17 @@ async fn sec_002_clipboard_reads_need_read_allow() {
         !text.contains("a   G   V   s"),
         "denied reads carry no text:\n{text}"
     );
-    // Allow the shell under whatever name the system gives it (`/bin/sh` is bash or dash),
-    // and every other command of the line: the daemon decides from whatever is in the
-    // foreground when it reads the request, which on a slow machine can already be the
-    // next command.
-    // The daemon polls the foreground every 250 ms: wait until it has the shell itself
-    // there again, not the last command, before taking the name.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let shell = loop {
-        let info = c
-            .call(m::PaneInfo {
-                pane_id: pane.clone(),
-            })
-            .await
-            .unwrap();
-        if info.pid != 0 && info.fg_pid == info.pid {
-            break info.fg_cmd;
-        }
-        assert!(std::time::Instant::now() < deadline, "{info:?}");
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    };
+    // Allow every name `/bin/sh` can run under, not the one `pane.info` reports: on macOS it
+    // starts as `sh` and execs `bash` (or dash or zsh, by `/private/var/select/sh`) under the
+    // same pid, so the polled name can be up to 250 ms stale while the daemon decides from
+    // the live one. The line's other commands too: on a slow machine the next one can
+    // already be in the foreground when the daemon reads the request.
     std::fs::write(
         &conf,
-        format!("[clipboard]\nread_allow = [\"{shell}\", \"stty\", \"head\", \"od\"]\n"),
+        "[clipboard]\nread_allow = [\"sh\", \"bash\", \"dash\", \"zsh\", \"stty\", \"head\", \"od\"]\n",
     )
     .unwrap();
     c.call(m::ServerReload {}).await.unwrap();
-    // On the screen too, so a failure's dump says what was allowed.
-    c.type_text(&pane, &format!("echo allowing {shell}\n"))
-        .await;
     let text = ask_for_clipboard(&mut c, &pane, 16, "allowed").await;
     assert!(text.contains("a   G   V   s   b   G   8   ="), "{text}");
 }

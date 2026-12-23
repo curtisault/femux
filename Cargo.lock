@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "femux-cli"
-version = "0.10.0"
+version = "0.11.2"
 dependencies = [
  "clap",
  "clap_complete",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "femux-client"
-version = "0.10.0"
+version = "0.11.2"
 dependencies = [
  "base64 0.22.1",
  "femux-log",
@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "femux-config"
-version = "0.10.0"
+version = "0.11.2"
 dependencies = [
  "serde",
  "toml",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "femux-daemon"
-version = "0.10.0"
+version = "0.11.2"
 dependencies = [
  "base64 0.22.1",
  "femux-config",
@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "femux-log"
-version = "0.10.0"
+version = "0.11.2"
 dependencies = [
  "femux-config",
  "libc",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "femux-plugin"
-version = "0.10.0"
+version = "0.11.2"
 dependencies = [
  "femux-log",
  "femux-proto",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "femux-proto"
-version = "0.10.0"
+version = "0.11.2"
 dependencies = [
  "jsonschema",
  "rmp-serde",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "femux-test"
-version = "0.10.0"
+version = "0.11.2"
 dependencies = [
  "base64 0.22.1",
  "femux-daemon",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "femux-vt"
-version = "0.10.0"
+version = "0.11.2"
 dependencies = [
  "base64 0.22.1",
  "libc",
