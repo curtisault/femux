@@ -132,6 +132,13 @@ fn cli_001_every_subcommand_has_json() {
     // Text output stays human.
     assert!(env.run(&["ls"]).starts_with("s: 2 tabs"));
     assert!(env.run(&["keys", "explain", "|"]).contains("split right"));
+    // Keys that plugins bind are bound too, and a key may be written as the list shows it.
+    assert!(env.run(&["keys", "list"]).contains("inbox"));
+    assert!(env.run(&["keys", "explain", "i"]).contains("inbox"));
+    assert!(
+        env.run(&["keys", "explain", "prefix |"])
+            .contains("split right")
+    );
 }
 
 #[test]

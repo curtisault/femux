@@ -621,8 +621,13 @@ impl Bindings {
         out
     }
 
-    /// `femux keys explain <key>`: what `key` does in each table.
+    /// `femux keys explain <key>`: what `key` does in each table, or in one when it is written
+    /// with it, as `keys list` shows it (`prefix z`).
     pub fn explain(&self, key: &str) -> Vec<(&'static str, String, String)> {
+        let (only, key) = match key.trim().split_once(char::is_whitespace) {
+            Some((t, k)) => (Some(t), k.trim()),
+            None => (None, key),
+        };
         let Some(chord) = Chord::parse(key) else {
             return Vec::new();
         };
@@ -632,7 +637,9 @@ impl Bindings {
             ("prefix", Table::Prefix),
             ("copy", Table::Copy),
         ] {
-            if let Some(a) = self.lookup(t, &chord) {
+            if only.is_none_or(|o| o == name)
+                && let Some(a) = self.lookup(t, &chord)
+            {
                 out.push((name, a.name(), a.describe()));
             }
         }

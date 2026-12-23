@@ -887,7 +887,10 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
             }
         },
         Some(Cmd::Keys(k)) => {
-            let b = femux_client::bindings::Bindings::from_config(&config::client(cfg));
+            let mut b = femux_client::bindings::Bindings::from_config(&config::client(cfg));
+            for p in all_plugins.iter().filter_map(|p| p.client.as_ref()) {
+                b.add_plugin(&p.bindings());
+            }
             match k {
                 KeysCmd::List => {
                     let list = b.list();
