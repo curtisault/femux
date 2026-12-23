@@ -612,3 +612,28 @@ async fn sess_005_zoom_shows_only_focused_pane() {
     })
     .await;
 }
+
+/// A panic in a background task while it holds the daemon's locks: requests are still
+/// answered, and the exit still saves the state (REQ-LIFE-001).
+#[tokio::test(flavor = "multi_thread")]
+async fn life_001_a_panic_holding_a_lock_does_not_stop_the_daemon() {
+    let mut h = femux_test::Harness::start();
+    let mut c = h.client().await;
+    c.new_session("s").await;
+    let d = h.daemon().clone();
+    let _ = std::thread::spawn(move || {
+        let _state = d.state.lock();
+        let _bus = d.bus.lock();
+        let _settings = d.settings.lock();
+        panic!("a bug in a background task");
+    })
+    .join();
+    let list = c.call(femux_proto::msg::SessionList {}).await.unwrap();
+    assert_eq!(list.sessions.len(), 1);
+    c.new_session("t").await;
+    drop(c);
+    h.restart_with(|c| c.restore.enabled = true);
+    let mut c = h.client().await;
+    let list = c.call(femux_proto::msg::SessionList {}).await.unwrap();
+    assert_eq!(list.sessions.len(), 2);
+}

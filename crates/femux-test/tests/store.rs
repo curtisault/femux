@@ -482,7 +482,7 @@ async fn server_reload_applies_the_config_or_changes_nothing() {
     let e = c.call(ServerReload {}).await.unwrap_err();
     assert_eq!(e.code, femux_proto::ErrorCode::Invalid);
     assert!(e.message.contains("line 3"), "{}", e.message);
-    assert!(!h.daemon().settings.lock().unwrap().keep_alive);
+    assert!(!h.daemon().settings.lock().keep_alive);
     // A valid one is applied and announced.
     std::fs::write(
         &conf,
@@ -492,7 +492,7 @@ async fn server_reload_applies_the_config_or_changes_nothing() {
     c.call(ServerReload {}).await.unwrap();
     c.wait_event("config.reloaded").await;
     {
-        let s = h.daemon().settings.lock().unwrap();
+        let s = h.daemon().settings.lock();
         assert!(s.keep_alive);
         assert_eq!(s.restore.stagger_ms, 7);
     }

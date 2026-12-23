@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use femux_proto::msg::{self as m, Response, SplitDir};
@@ -16,6 +16,7 @@ use crate::frames::FrameState;
 use crate::layout::{Node, PaneId, Ratio, Rect, neighbor};
 use crate::pty::{self, SpawnSpec};
 use crate::state::*;
+use crate::sync::Mutex;
 
 /// A pane terminal shared between its reader task and the request handlers.
 pub type SharedTerminal = Arc<Mutex<Terminal>>;
@@ -345,7 +346,7 @@ impl Daemon {
 
     /// The environment a pane's process sees, filtered by `[env] allow` for persistence.
     fn saved_env(&self, env: &[(String, String)]) -> BTreeMap<String, String> {
-        let allow = self.settings.lock().unwrap().env_allow.clone();
+        let allow = self.settings.lock().env_allow.clone();
         // Not `vars()`, which panics on a variable that is not UTF-8. The store keeps text, so
         // such a variable is not saved; the pane itself inherits it.
         let mut all: Vec<(String, String)> = std::env::vars_os()
@@ -378,7 +379,7 @@ impl Daemon {
         opts: SpawnOpts,
     ) -> R<PaneId> {
         let id = opts.id.clone().unwrap_or_else(new_id);
-        let scrollback_lines = self.settings.lock().unwrap().scrollback_lines;
+        let scrollback_lines = self.settings.lock().scrollback_lines;
         let host = st
             .tabs
             .get(tab)
@@ -447,7 +448,7 @@ impl Daemon {
                 let pid = id.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(d).await;
-                    let mut st = me.state.lock().unwrap();
+                    let mut st = me.state.lock();
                     if st.panes.get(&pid).is_some_and(|p| p.pid == 0) {
                         let _ = me.start_process(&mut st, &pid);
                     }
@@ -480,7 +481,7 @@ impl Daemon {
             env,
             cols: pane.size.0,
             rows: pane.size.1,
-            cell_px: pane.vt.lock().unwrap().cell_px(),
+            cell_px: pane.vt.lock().cell_px(),
         };
         let spawned = pty::spawn(&spec)
             .map_err(|e| (m::ErrorCode::Internal, format!("spawn failed: {e}")))?;
@@ -540,7 +541,7 @@ impl Daemon {
     }
 
     fn pane_exited(self: &Arc<Self>, id: &str, spawn_gen: u64, code: i32) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         if st.panes.get(id).is_none_or(|p| p.spawn_gen != spawn_gen) {
             return;
         }
@@ -685,7 +686,7 @@ impl Daemon {
             State::session_scope(name),
         );
         // REQ-LIFE-002: exit with the last session unless keep_alive.
-        if st.sessions.is_empty() && st.had_session && !self.settings.lock().unwrap().keep_alive {
+        if st.sessions.is_empty() && st.had_session && !self.settings.lock().keep_alive {
             st.exit_requested = true;
         }
     }
@@ -711,7 +712,7 @@ impl Daemon {
             .map_or((80, 24), |t| t.size);
         let tab_id = new_id();
         let (gap, scheme) = {
-            let s = self.settings.lock().unwrap();
+            let s = self.settings.lock();
             (s.gaps, s.scheme)
         };
         st.tabs.insert(
@@ -812,7 +813,7 @@ impl Daemon {
                 .emit();
             pane.size = size;
             pane.resizes += 1;
-            let mut vt = pane.vt.lock().unwrap();
+            let mut vt = pane.vt.lock();
             let _ = pty::resize(pane.master.as_ref(), size.0, size.1, vt.cell_px());
             let _ = vt.resize(size.0, size.1);
             let _ = vt.sync();
@@ -828,7 +829,7 @@ impl Daemon {
 
     /// Applies due debounced resizes; returns the next deadline.
     pub fn run_resizes(&self) -> Option<Instant> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         let now = Instant::now();
         let due: Vec<String> = st
             .pending_resize
@@ -871,7 +872,7 @@ impl Daemon {
             let Some(tab) = st.tabs.get(&t) else { continue };
             for p in tab.panes() {
                 if let Some(pane) = st.panes.get(&p) {
-                    let mut vt = pane.vt.lock().unwrap();
+                    let mut vt = pane.vt.lock();
                     let before = vt.cell_px();
                     let _ = vt.set_host(&caps);
                     // Programs read the pixel size from the pty (kitten icat): keep it true.
@@ -891,7 +892,7 @@ impl Daemon {
     // ---------------------------------------------------------------- connections
 
     pub fn conn_closed(self: &Arc<Self>, conn: u64) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         st.conns.remove(&conn);
         femux_log::debug("daemon.server", "client.disconnect")
             .msg(format!("connection {conn} closed"))
@@ -960,8 +961,8 @@ impl Daemon {
             }
             Err(req) => req,
         };
-        let mut st = self.state.lock().unwrap();
-        let resp = contained(|| self.dispatch(&mut st, conn, req));
+        let mut st = self.state.lock();
+        let resp = self.dispatch(&mut st, conn, req);
         if std::mem::take(&mut st.exit_requested) {
             conn.exit.set(true);
         }
@@ -972,7 +973,7 @@ impl Daemon {
 
     /// A pane's terminal and input queue, taken under the state lock and used without it.
     fn terminal(&self, pane: &str) -> R<(SharedTerminal, mpsc::UnboundedSender<Vec<u8>>)> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.lock();
         let p = st.pane(pane)?;
         Ok((p.vt.clone(), p.input.clone()))
     }
@@ -982,7 +983,7 @@ impl Daemon {
         &self,
         pane: &str,
     ) -> Vec<(String, SharedTerminal, mpsc::UnboundedSender<Vec<u8>>)> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.lock();
         let Some(tab) = st.panes.get(pane).and_then(|p| st.tabs.get(&p.tab)) else {
             return Vec::new();
         };
@@ -1001,7 +1002,7 @@ impl Daemon {
 
     /// Records input to a pane (ADR-018 #1).
     fn touch(&self, pane: &str) {
-        if let Some(p) = self.state.lock().unwrap().panes.get(pane) {
+        if let Some(p) = self.state.lock().panes.get(pane) {
             p.activity
                 .store(crate::bus::now_ms(), std::sync::atomic::Ordering::Relaxed);
         }
@@ -1014,12 +1015,12 @@ impl Daemon {
             Ok(match req.clone() {
                 Q::ImageRead(r) => {
                     let (vt, _) = self.terminal(&r.pane_id)?;
-                    let vt = vt.lock().unwrap();
+                    let vt = vt.lock();
                     crate::images::read(&vt, &r, &self.images)?
                 }
                 Q::ImageList(r) => {
                     let panes: Vec<(String, SharedTerminal)> = {
-                        let st = self.state.lock().unwrap();
+                        let st = self.state.lock();
                         match &r.pane_id {
                             Some(p) => vec![(p.clone(), st.pane(p)?.vt.clone())],
                             None => st
@@ -1031,14 +1032,14 @@ impl Daemon {
                     };
                     let mut images = Vec::new();
                     for (id, vt) in panes {
-                        images.extend(crate::images::list(&id, &vt.lock().unwrap()));
+                        images.extend(crate::images::list(&id, &vt.lock()));
                     }
                     images.sort_by(|a, b| (&a.pane_id, a.image_id).cmp(&(&b.pane_id, b.image_id)));
                     Response::ImageList(m::ImageListOk { images })
                 }
                 Q::PaneInput(r) => {
                     let (vt, input) = self.terminal(&r.pane_id)?;
-                    let out = encode_input(&mut vt.lock().unwrap(), &r.events)?;
+                    let out = encode_input(&mut vt.lock(), &r.events)?;
                     if !out.is_empty() {
                         let _ = input.send(out);
                     }
@@ -1052,7 +1053,7 @@ impl Daemon {
                         .collect();
                     if !typed.is_empty() {
                         for (id, vt, input) in self.broadcast_targets(&r.pane_id) {
-                            let out = encode_input(&mut vt.lock().unwrap(), &typed)?;
+                            let out = encode_input(&mut vt.lock(), &typed)?;
                             if !out.is_empty() {
                                 let _ = input.send(out);
                             }
@@ -1064,7 +1065,7 @@ impl Daemon {
                 }
                 Q::ScrollbackRead(r) => {
                     let (vt, _) = self.terminal(&r.pane_id)?;
-                    let mut vt = vt.lock().unwrap();
+                    let mut vt = vt.lock();
                     let lines = vt
                         .read_lines(r.from_line, r.count.min(10_000))
                         .map_err(|e| (m::ErrorCode::Internal, e.to_string()))?;
@@ -1077,7 +1078,7 @@ impl Daemon {
                     let re = regex::Regex::new(&r.regex)
                         .map_err(|e| invalid(format!("bad regex: {e}")))?;
                     let (vt, _) = self.terminal(&r.pane_id)?;
-                    let mut vt = vt.lock().unwrap();
+                    let mut vt = vt.lock();
                     Response::ScrollbackSearch(m::ScrollbackSearchOk {
                         matches: search(&mut vt, &re, r.from_line, r.dir, r.limit),
                     })
@@ -1086,17 +1087,12 @@ impl Daemon {
                     let (vt, _) = self.terminal(&r.pane_id)?;
                     let prompts = vt
                         .lock()
-                        .unwrap()
                         .prompt_lines()
                         .map_err(|e| (m::ErrorCode::Internal, e.to_string()))?;
                     Response::ScrollbackMarks(m::ScrollbackMarksOk { prompts })
                 }
                 Q::ScrollbackClear(r) => {
-                    self.terminal(&r.pane_id)?
-                        .0
-                        .lock()
-                        .unwrap()
-                        .clear_scrollback();
+                    self.terminal(&r.pane_id)?.0.lock().clear_scrollback();
                     Response::ScrollbackClear(m::Empty {})
                 }
                 _ => unreachable!(),
@@ -1908,7 +1904,7 @@ impl Daemon {
             Q::ServerStop(r) => {
                 // REQ-LIFE-001: without restore the panes are SIGHUPed; with it they are left to
                 // the hangup the kernel sends when the daemon's PTY ends close.
-                let restore = self.settings.lock().unwrap().restore.enabled;
+                let restore = self.settings.lock().restore.enabled;
                 self.exit_kills_panes.store(
                     r.kill_panes || !restore,
                     std::sync::atomic::Ordering::SeqCst,
@@ -1920,7 +1916,7 @@ impl Daemon {
                 // The daemon owns no clipboard: attached clients copy the text to their host
                 // terminal when they see the event (clipboard plugin, 0.2.0). It remembers
                 // the text for panes allowed to read it back (REQ-SEC-002).
-                *self.last_clipboard.lock().unwrap() = Some(r.text.clone());
+                *self.last_clipboard.lock() = Some(r.text.clone());
                 self.emit(
                     m::ClipboardChanged {
                         text: r.text,
@@ -1949,28 +1945,21 @@ impl Daemon {
 
     /// How many times `pane`'s PTY has been resized (lets tests observe REQ-VIEW-004).
     pub fn pane_resizes(&self, pane: &str) -> Option<u64> {
-        self.state
-            .lock()
-            .unwrap()
-            .panes
-            .get(pane)
-            .map(|p| p.resizes)
+        self.state.lock().panes.get(pane).map(|p| p.resizes)
     }
 
     /// SIGHUPs every pane (REQ-LIFE-001 without restore).
     pub fn kill_all(&self) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         for pane in st.panes.values_mut() {
             Self::kill_pane(pane);
         }
     }
 }
 
-/// Runs a request handler; a panic in it is that request's error, not the daemon's end. The
-/// caller holds the state lock outside `f`: unwinding past the guard would poison the lock,
-/// and every later request would fail in a daemon that still accepts connections. The panic
-/// hook has logged the panic (REQ-LOG-005).
-fn contained<T>(f: impl FnOnce() -> R<T>) -> R<T> {
+/// Runs a request handler; a panic in it is that request's error, not the connection's end.
+/// The panic hook has logged the panic (REQ-LOG-005).
+pub(crate) fn contained<T>(f: impl FnOnce() -> R<T>) -> R<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
         Err((
             m::ErrorCode::Internal,
@@ -2082,7 +2071,7 @@ async fn reader(
         // first, from the process in the foreground right now (REQ-SEC-002).
         let read = carries_clipboard_read(&buf[..n]).then(|| d.clipboard_read_source(&*master));
         let (replies, changes) = {
-            let mut vt = vt.lock().unwrap();
+            let mut vt = vt.lock();
             if let Some(source) = read {
                 vt.set_clipboard_read(source);
             }
@@ -2098,9 +2087,9 @@ async fn reader(
             d.pane_changes(&id, changes);
         }
         // The raw bytes, for whoever records the pane (ADR-022).
-        if d.bus.lock().unwrap().wants_output(&id) {
+        if d.bus.lock().wants_output(&id) {
             use base64::Engine;
-            let scope = d.state.lock().unwrap().pane_scope(&id);
+            let scope = d.state.lock().pane_scope(&id);
             d.emit(
                 m::PaneOutput {
                     pane_id: id.clone(),
@@ -2111,7 +2100,7 @@ async fn reader(
             );
         }
         // Output changes what a snapshot holds only when scrollback is persisted (REQ-STORE-006).
-        if d.settings.lock().unwrap().restore.scrollback {
+        if d.settings.lock().restore.scrollback {
             d.mark_dirty(DIRTY);
         }
         d.dirty();
@@ -2153,7 +2142,7 @@ impl Daemon {
     /// The command is looked up live and a failed lookup denies: the poller's last answer can
     /// name a program that is no longer in the foreground.
     fn clipboard_read_source(&self, master: &impl std::os::fd::AsFd) -> Option<String> {
-        let allow = self.settings.lock().unwrap().read_allow.clone();
+        let allow = self.settings.lock().read_allow.clone();
         if allow.is_empty() {
             return None;
         }
@@ -2161,13 +2150,7 @@ impl Daemon {
         if !allow.contains(&cmd) {
             return None;
         }
-        Some(
-            self.last_clipboard
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap_or_default(),
-        )
+        Some(self.last_clipboard.lock().clone().unwrap_or_default())
     }
 }
 
@@ -2185,7 +2168,7 @@ async fn poller(
         };
         let cmd = pty::proc_name(fg).unwrap_or_default();
         let cwd = pty::proc_cwd(fg);
-        let mut st = d.state.lock().unwrap();
+        let mut st = d.state.lock();
         let scope = st.pane_scope(&id);
         let Some(pane) = st.panes.get_mut(&id) else {
             return;
@@ -2233,7 +2216,7 @@ async fn poller(
 impl Daemon {
     /// Title, cwd (OSC 7) and bell reports from a pane's terminal (REQ-VT-006).
     fn pane_changes(&self, id: &str, c: femux_vt::Changes) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         let scope = st.pane_scope(id);
         let Some(pane) = st.panes.get_mut(id) else {
             return;
@@ -2307,7 +2290,7 @@ impl Daemon {
             );
         }
         for text in c.clipboard {
-            *self.last_clipboard.lock().unwrap() = Some(text.clone());
+            *self.last_clipboard.lock() = Some(text.clone());
             self.emit(
                 m::ClipboardChanged {
                     text,
@@ -2346,15 +2329,13 @@ mod tests {
     #[test]
     fn a_panicking_request_fails_alone_and_leaves_the_lock_usable() {
         let state = Mutex::new(1);
-        let r: R<()> = {
-            let mut st = state.lock().unwrap();
-            contained(|| {
-                *st += 1;
-                panic!("bug");
-            })
-        };
+        let r: R<()> = contained(|| {
+            *state.lock() += 1;
+            let _held = state.lock();
+            panic!("bug");
+        });
         assert_eq!(r.unwrap_err().0, m::ErrorCode::Internal);
-        assert_eq!(*state.lock().unwrap(), 2, "not poisoned");
+        assert_eq!(*state.lock(), 2, "still usable");
         assert_eq!(contained(|| Ok(3)).unwrap(), 3);
     }
 

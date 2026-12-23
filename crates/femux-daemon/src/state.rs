@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use femux_proto::msg::{self as m, Scheme, SplitDir};
@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use crate::bus::{Bus, Scope, now_ms};
 use crate::frames::FrameState;
 use crate::layout::{Node, PaneId, Rect};
+use crate::sync::Mutex;
 
 pub type TabId = String;
 pub type ViewId = String;
@@ -365,7 +366,7 @@ impl State {
 
 /// Emits `event` on `bus` with `scope` (REQ-SESS-003: called after the mutation is applied).
 pub fn emit(bus: &Mutex<Bus>, event: impl Into<femux_proto::Event>, scope: Scope) {
-    bus.lock().unwrap().emit(event, scope);
+    bus.lock().emit(event, scope);
 }
 
 /// Default ratio for a new split.

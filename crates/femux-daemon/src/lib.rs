@@ -15,6 +15,7 @@ pub mod pty;
 mod server;
 mod state;
 pub mod store;
+pub mod sync;
 
 use std::io;
 use std::sync::Arc;
@@ -45,8 +46,8 @@ pub async fn run_with_signals(cfg: Config) -> io::Result<()> {
             return serde_json::Value::Null;
         };
         // The bus first and on its own: no lock is held while taking another.
-        let bus_seq = d.bus.lock().unwrap().seq();
-        let st = d.state.lock().unwrap();
+        let bus_seq = d.bus.lock().seq();
+        let st = d.state.lock();
         let mut busiest: Vec<(String, u64)> = st
             .panes
             .values()
@@ -76,7 +77,7 @@ pub async fn run_with_signals(cfg: Config) -> io::Result<()> {
         // Snapshot before anything else can change, then exit (REQ-STORE-003, REQ-LIFE-001).
         let d3 = d2.clone();
         let _ = tokio::task::spawn_blocking(move || d3.exit_snapshot()).await;
-        let restore = d2.settings.lock().unwrap().restore.enabled;
+        let restore = d2.settings.lock().restore.enabled;
         d2.exit_kills_panes
             .store(!restore, std::sync::atomic::Ordering::SeqCst);
         d2.shutdown.send_replace(true);

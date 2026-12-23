@@ -147,15 +147,15 @@ fn plan(state: &State, view_id: &str) -> Option<Plan> {
 ///
 /// Pane terminals are read without holding the state lock, so a busy pane can delay its
 /// own frames but never requests (REQ-PTY-003).
-pub fn build(state: &std::sync::Mutex<State>, view_id: &str) -> Option<m::Frame> {
+pub fn build(state: &crate::sync::Mutex<State>, view_id: &str) -> Option<m::Frame> {
     let started = std::time::Instant::now();
-    let plan = plan(&state.lock().unwrap(), view_id)?;
+    let plan = plan(&state.lock(), view_id)?;
     let mut sent_updates = Vec::new();
     let mut panes = Vec::new();
     let mut images = Vec::new();
     let mut images_changed = false;
     for (pane_id, rect, vt, prev) in &plan.panes {
-        let vt = vt.lock().unwrap();
+        let vt = vt.lock();
         let placed = crate::images::placements(pane_id, &vt);
         images_changed |= prev.as_ref().is_none_or(|p| p.images != placed);
         images.extend(placed.iter().cloned());
@@ -200,7 +200,7 @@ pub fn build(state: &std::sync::Mutex<State>, view_id: &str) -> Option<m::Frame>
         return None;
     }
 
-    let mut st = state.lock().unwrap();
+    let mut st = state.lock();
     let view = st.views.get_mut(view_id)?;
     let fs = &mut view.frames;
     // Anything that would change the plan restarts it; the pump runs again on the next epoch.

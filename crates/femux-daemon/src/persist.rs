@@ -91,10 +91,10 @@ impl Daemon {
     /// released, so a busy pane never holds up requests (REQ-PTY-003).
     pub fn build_snapshot(&self) -> Snapshot {
         let (keep_scrollback, lines) = {
-            let s = self.settings.lock().unwrap();
+            let s = self.settings.lock();
             (s.restore.scrollback, s.restore.scrollback_lines)
         };
-        let st = self.state.lock().unwrap();
+        let st = self.state.lock();
         let mut snap = Snapshot {
             ts: now_ms(),
             ..Default::default()
@@ -150,7 +150,7 @@ impl Daemon {
             }
         }
         {
-            let bus = self.bus.lock().unwrap();
+            let bus = self.bus.lock();
             snap.seq = bus.seq();
             snap.events = bus
                 .retained()
@@ -160,7 +160,7 @@ impl Daemon {
         }
         drop(st);
         for (i, vt) in terminals {
-            let mut vt = vt.lock().unwrap();
+            let mut vt = vt.lock();
             let rows = vt.size().1 as i64;
             let from = (rows - lines as i64).max(vt.first_line());
             let count = (rows - from).max(0) as u32;
@@ -179,14 +179,14 @@ impl Daemon {
 
     /// Writes a snapshot now (REQ-STORE-003, `store.snapshot`); returns its time.
     pub fn snapshot_now(&self) -> R<u64> {
-        if self.store.lock().unwrap().is_none() {
+        if self.store.lock().is_none() {
             return Err(invalid("this daemon keeps no store"));
         }
         self.store_dirty.store(CLEAN, Ordering::SeqCst);
         let started = std::time::Instant::now();
         let snap = self.build_snapshot();
         {
-            let mut store = self.store.lock().unwrap();
+            let mut store = self.store.lock();
             let Some(store) = store.as_mut() else {
                 return Err(invalid("this daemon keeps no store"));
             };
@@ -213,9 +213,7 @@ impl Daemon {
 
     /// The exit snapshot, taken once (REQ-LIFE-001).
     pub fn exit_snapshot(&self) {
-        if !self.exit_snapshot_done.swap(true, Ordering::SeqCst)
-            && self.store.lock().unwrap().is_some()
-        {
+        if !self.exit_snapshot_done.swap(true, Ordering::SeqCst) && self.store.lock().is_some() {
             let _ = self.snapshot_now();
         }
     }
@@ -238,7 +236,7 @@ impl Daemon {
                 return None;
             }
         };
-        *self.store.lock().unwrap() = Some(opened.store);
+        *self.store.lock() = Some(opened.store);
         if let Some(saved) = opened.saved {
             let events = saved
                 .events
@@ -253,8 +251,8 @@ impl Daemon {
                     )
                 })
                 .collect();
-            self.bus.lock().unwrap().seed(saved.seq, events);
-            if self.settings.lock().unwrap().restore.enabled {
+            self.bus.lock().seed(saved.seq, events);
+            if self.settings.lock().restore.enabled {
                 let lost = self.restore(saved);
                 if lost > 0 {
                     self.keep_store_copy(lost);
@@ -267,7 +265,7 @@ impl Daemon {
     /// `lost` saved panes did not come back, and the next snapshot replaces the store: keeps a
     /// copy of it first (REQ-STORE-004).
     fn keep_store_copy(&self, lost: usize) {
-        let copy = self.store.lock().unwrap().as_ref().map(Store::keep_copy);
+        let copy = self.store.lock().as_ref().map(Store::keep_copy);
         let what = match copy {
             Some(Ok(p)) => format!("the saved state is kept in {}", p.display()),
             Some(Err(e)) => format!("the saved state could not be copied: {e}"),
@@ -284,9 +282,9 @@ impl Daemon {
     /// is re-run, staggered (REQ-STORE-004/005). Returns how many panes could not come back.
     fn restore(self: &Arc<Self>, saved: Snapshot) -> usize {
         let mut lost = 0;
-        let stagger = self.settings.lock().unwrap().restore.stagger_ms;
+        let stagger = self.settings.lock().restore.stagger_ms;
         let mut reruns = 0u64;
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         for s in &saved.sessions {
             st.sessions.insert(
                 s.name.clone(),
@@ -319,7 +317,7 @@ impl Daemon {
                     size: t.size,
                     rects: Vec::new(),
                     layout_gen: 0,
-                    gap: self.settings.lock().unwrap().gaps,
+                    gap: self.settings.lock().gaps,
                     broadcast: false,
                     floats_hidden: false,
                 },
@@ -407,7 +405,7 @@ impl Daemon {
     /// so a reload does not undo `femux debug on`.
     fn apply_log_level(self: &Arc<Self>, level: femux_config::LogLevel) {
         let changed = {
-            let mut s = self.settings.lock().unwrap();
+            let mut s = self.settings.lock();
             std::mem::replace(&mut s.log_level, level) != level
         };
         if !changed {
@@ -444,7 +442,7 @@ impl Daemon {
             self.apply_log_level(c.debug.level);
             let gaps = c.layout.gaps;
             {
-                let mut s = self.settings.lock().unwrap();
+                let mut s = self.settings.lock();
                 s.keep_alive = c.daemon.keep_alive;
                 s.scrollback_lines = c.terminal.scrollback_lines;
                 s.restore = c.restore;
@@ -456,7 +454,7 @@ impl Daemon {
                 s.scheme = scheme(c.layout.scheme);
             }
             // Gaps apply to every tab at once; the scheme only to new tabs.
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock();
             let changed: Vec<String> = st
                 .tabs
                 .values_mut()
@@ -505,7 +503,13 @@ pub async fn store_task(d: Arc<Daemon>) {
             continue;
         }
         let d2 = d.clone();
-        let _ = tokio::task::spawn_blocking(move || d2.snapshot_now()).await;
+        if tokio::task::spawn_blocking(move || d2.snapshot_now())
+            .await
+            .is_err()
+        {
+            // It panicked: still unsaved, so the next tick tries again.
+            d.mark_dirty(DIRTY);
+        }
     }
 }
 

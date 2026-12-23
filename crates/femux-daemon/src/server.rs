@@ -76,10 +76,17 @@ pub async fn serve(d: Arc<Daemon>, listener: UnixListener) {
             .field("backup", backup.display().to_string())
             .emit();
     }
-    tokio::spawn(resizer(d.clone()));
-    tokio::spawn(crate::persist::store_task(d.clone()));
+    let pause = std::time::Duration::from_secs(1);
+    let d2 = d.clone();
+    tokio::spawn(crate::sync::keep_running(pause, move || {
+        resizer(d2.clone())
+    }));
+    let d2 = d.clone();
+    tokio::spawn(crate::sync::keep_running(pause, move || {
+        crate::persist::store_task(d2.clone())
+    }));
     #[cfg(target_os = "linux")]
-    if d.store.lock().unwrap().is_some() {
+    if d.store.lock().is_some() {
         tokio::spawn(crate::logind::watch(d.clone()));
     }
     // SAFETY: getuid cannot fail.
@@ -99,7 +106,11 @@ pub async fn serve(d: Arc<Daemon>, listener: UnixListener) {
             }
         }
     }
-    d.exit_snapshot();
+    // Whatever happens to the snapshot, the panes and the socket are still cleaned up.
+    let _ = crate::daemon::contained(|| {
+        d.exit_snapshot();
+        Ok(())
+    });
     if d.exit_kills_panes.load(std::sync::atomic::Ordering::SeqCst) {
         d.kill_all();
     }
@@ -171,7 +182,7 @@ async fn connection(d: Arc<Daemon>, id: u64, stream: UnixStream) {
             Err(e) => encode_error(rid, e.code(), e.to_string()),
             Ok(req) => {
                 let kind = req.kind();
-                let r = handle(&d, &mut conn, req);
+                let r = crate::daemon::contained(|| handle(&d, &mut conn, req));
                 let took = started.elapsed();
                 let reply = match &r {
                     Ok(resp) => resp.encode(rid),
@@ -204,7 +215,7 @@ async fn connection(d: Arc<Daemon>, id: u64, stream: UnixStream) {
 
     if let Some((sub, task)) = conn.events.take() {
         task.abort();
-        d.bus.lock().unwrap().unsubscribe(sub);
+        d.bus.lock().unsubscribe(sub);
     }
     for (_, p) in conn.pumps.drain() {
         p.abort();
@@ -263,10 +274,9 @@ async fn handshake(
         .field("features", features.clone())
         .field("terminal", hello.term.as_ref().and_then(|t| t.name.clone()))
         .emit();
-    let seq = d.bus.lock().unwrap().seq();
+    let seq = d.bus.lock().seq();
     d.state
         .lock()
-        .unwrap()
         .conns
         .insert(id, ConnInfo { caps: hello.term });
     let ok = m::HelloOk {
@@ -293,24 +303,20 @@ fn handle(d: &Arc<Daemon>, conn: &mut Conn, req: Request) -> Result<Response, (E
         Request::EventsSubscribe(r) if feature_ok("events") => {
             if let Some((sub, task)) = conn.events.take() {
                 task.abort();
-                d.bus.lock().unwrap().unsubscribe(sub);
+                d.bus.lock().unsubscribe(sub);
             }
-            let (sub, notify) = d
-                .bus
-                .lock()
-                .unwrap()
-                .subscribe(Filter::from_request(&r), r.since);
+            let (sub, notify) = d.bus.lock().subscribe(Filter::from_request(&r), r.since);
             let (d2, tx, conn_id, order) =
                 (d.clone(), conn.tx.clone(), conn.ctx.id, conn.order.clone());
             let task = tokio::spawn(async move {
                 loop {
                     notify.notified().await;
                     let _ordered = order.lock().await;
-                    let events = d2.bus.lock().unwrap().take(sub);
+                    let events = d2.bus.lock().take(sub);
                     for e in events {
                         if matches!(e, femux_proto::Event::EventsLost(_)) {
                             // REQ-PROTO-041: the next frame after events_lost is full.
-                            let mut st = d2.state.lock().unwrap();
+                            let mut st = d2.state.lock();
                             for v in st.views.values_mut().filter(|v| v.conn == conn_id) {
                                 v.frames.need_full = true;
                             }
@@ -328,7 +334,7 @@ fn handle(d: &Arc<Daemon>, conn: &mut Conn, req: Request) -> Result<Response, (E
         Request::EventsUnsubscribe(_) if feature_ok("events") => {
             if let Some((sub, task)) = conn.events.take() {
                 task.abort();
-                d.bus.lock().unwrap().unsubscribe(sub);
+                d.bus.lock().unsubscribe(sub);
             }
             Ok(Response::EventsUnsubscribe(m::Empty {}))
         }
@@ -367,7 +373,6 @@ async fn frame_pump(
     let Some(wake) = d
         .state
         .lock()
-        .unwrap()
         .views
         .get(&view_id)
         .map(|v| v.frames.wake.clone())
@@ -376,7 +381,7 @@ async fn frame_pump(
     };
     loop {
         let ordered = order.lock().await;
-        if !d.state.lock().unwrap().views.contains_key(&view_id) {
+        if !d.state.lock().views.contains_key(&view_id) {
             return;
         }
         let frame = crate::frames::build(&d.state, &view_id);
