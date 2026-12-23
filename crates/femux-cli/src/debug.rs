@@ -159,7 +159,8 @@ pub fn set(conn: &mut Conn, level: Option<Level>) -> Result<m::ServerDebugOk, St
 }
 
 /// `femux debug snapshot` (REQ-LOG-007): the server's state from read requests, as one
-/// `debug.snapshot` record in the log whatever the level. Returns the record's fields.
+/// `debug.snapshot` record in the log whatever the level; state too big for one record goes
+/// into one `debug.snapshot_tab` or `debug.snapshot_pane` record each. Returns all of it.
 pub fn snapshot(conn: &mut Conn) -> Result<Value, String> {
     let e = |e: femux_proto::ErrorBody| format!("{}: {}", e.code.as_str(), e.message);
     let info = conn.call(m::ServerInfo {}).map_err(e)?;
@@ -232,13 +233,52 @@ pub fn snapshot(conn: &mut Conn) -> Result<Value, String> {
         "plugins": Config::load(&cfg).map(|c| c.plugins.enabled).unwrap_or_default(),
         "sessions": out_sessions,
     });
-    femux_log::always(Level::Info, "cli", "debug.snapshot")
-        .msg(format!(
-            "snapshot: {} sessions, {} panes, {} clients",
-            info.sessions, info.panes, info.clients
-        ))
-        .fields(fields.clone())
-        .emit();
+    let msg = format!(
+        "snapshot: {} sessions, {} panes, {} clients",
+        info.sessions, info.panes, info.clients
+    );
+    let write = |f: Value| {
+        femux_log::always(Level::Info, "cli", "debug.snapshot")
+            .msg(msg.clone())
+            .fields(f)
+            .emit();
+    };
+    // Room for what a record holds besides its fields.
+    if fields.to_string().len() + 1024 <= femux_log::MAX_RECORD {
+        write(fields.clone());
+        return Ok(fields);
+    }
+    let list = |s: &Value, k: &str| s[k].as_array().cloned().unwrap_or_default();
+    let mut head = fields.clone();
+    let mut parts = 0;
+    for s in head["sessions"].as_array_mut().into_iter().flatten() {
+        for k in ["tabs", "panes"] {
+            let n = list(s, k).len();
+            parts += n;
+            s[k] = n.into();
+        }
+    }
+    head["parts"] = parts.into();
+    write(head);
+    for s in fields["sessions"].as_array().into_iter().flatten() {
+        let name = s["name"].as_str().unwrap_or_default();
+        for t in list(s, "tabs") {
+            let id = t["id"].as_str().unwrap_or_default().to_owned();
+            femux_log::always(Level::Info, "cli", "debug.snapshot_tab")
+                .session(name)
+                .tab(&id)
+                .fields(t)
+                .emit();
+        }
+        for p in list(s, "panes") {
+            let id = p["id"].as_str().unwrap_or_default().to_owned();
+            femux_log::always(Level::Info, "cli", "debug.snapshot_pane")
+                .session(name)
+                .pane(&id)
+                .fields(p)
+                .emit();
+        }
+    }
     Ok(fields)
 }
 

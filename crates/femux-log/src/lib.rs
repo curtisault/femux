@@ -364,19 +364,54 @@ fn line(i: &Inner, opts: &Options) -> String {
     let mut s = serde_json::to_string(&Value::Object(o.clone())).unwrap_or_default();
     if s.len() + 1 > MAX_RECORD {
         // REQ-LOG-001: cut the fields, keep the record.
-        o.insert("fields".into(), Value::Object(Map::new()));
         o.insert("truncated".into(), true.into());
-        if i.msg.len() > 1024 {
-            let mut end = 1024;
-            while !i.msg.is_char_boundary(end) {
-                end -= 1;
+        o.insert("msg".into(), cut(&i.msg, 1024).into());
+        let mut fields = i.fields.clone();
+        loop {
+            o.insert("fields".into(), Value::Object(fields.clone()));
+            s = serde_json::to_string(&o).unwrap_or_default();
+            let over = (s.len() + 1).saturating_sub(MAX_RECORD);
+            if over == 0 || !shrink_biggest(&mut fields, over) {
+                break;
             }
-            o.insert("msg".into(), i.msg[..end].into());
         }
-        s = serde_json::to_string(&Value::Object(o)).unwrap_or_default();
     }
     s.push('\n');
     s
+}
+
+/// The start of `s`, at most `max` bytes, on a character boundary.
+fn cut(s: &str, max: usize) -> &str {
+    let mut end = max.min(s.len());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Takes about `over` bytes off the biggest field: a text keeps its start (of a backtrace, the
+/// frames nearest the panic), anything else goes. False when there is no field left.
+fn shrink_biggest(fields: &mut Map<String, Value>, over: usize) -> bool {
+    let size = |v: &Value| serde_json::to_string(v).map_or(0, |s| s.len());
+    let Some(key) = fields
+        .iter()
+        .max_by_key(|(_, v)| size(v))
+        .map(|(k, _)| k.clone())
+    else {
+        return false;
+    };
+    // At most half a text at a time: when another field is too big as well, that one may be
+    // all that has to go. Escapes, too, make this take a few rounds.
+    match fields.get_mut(&key) {
+        Some(Value::String(t)) if t.len() > 128 => {
+            let keep = t.len().saturating_sub(over).max(t.len() / 2);
+            t.truncate(cut(t, keep).len());
+        }
+        _ => {
+            fields.remove(&key);
+        }
+    }
+    true
 }
 
 fn write_record(i: Inner) {
@@ -696,7 +731,8 @@ mod tests {
         warn("t", "big").field("blob", "x".repeat(40_000)).emit();
         let first = read_all(&p);
         assert_eq!(first[0]["truncated"], true);
-        assert_eq!(first[0]["fields"], serde_json::json!({}));
+        let blob = first[0]["fields"]["blob"].as_str().unwrap().len();
+        assert!((MAX_RECORD / 2..MAX_RECORD).contains(&blob), "{blob}");
         for k in 0..100 {
             info("t", "fill").field("k", k).emit();
         }
@@ -710,6 +746,34 @@ mod tests {
             .collect();
         assert!(ks.windows(2).all(|w| w[0] < w[1]), "{ks:?}");
         assert_eq!(*ks.last().unwrap(), 99);
+        shutdown();
+    }
+
+    /// A record too big gives up its biggest fields first, and of a text keeps the start.
+    #[test]
+    fn log_001_a_big_record_keeps_what_fits() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempfile::tempdir().unwrap();
+        let p = setup(d.path(), Level::Info);
+        error("proc", "proc.panic")
+            .field("location", "lib.rs:1:2")
+            .field("backtrace", "0: \"frame\" é\n".repeat(4000))
+            .field("list", vec!["x"; 9000])
+            .emit();
+        let text = fs::read_to_string(&p).unwrap();
+        assert!(text.lines().all(|l| l.len() < MAX_RECORD));
+        let r = read_all(&p)
+            .into_iter()
+            .find(|r| r["event"] == "proc.panic")
+            .unwrap();
+        assert_eq!(r["truncated"], true);
+        assert_eq!(r["fields"]["location"], "lib.rs:1:2");
+        let b = r["fields"]["backtrace"].as_str().unwrap();
+        assert!(
+            b.starts_with("0: \"frame\"") && b.len() > 4000,
+            "{}",
+            b.len()
+        );
         shutdown();
     }
 

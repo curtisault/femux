@@ -426,3 +426,33 @@ fn store_001_a_store_that_cannot_be_opened_is_logged() {
     mode(0o700);
     assert!(logged, "{:?}", records(&env));
 }
+
+/// More state than one record holds: the snapshot is written in parts, none of them empty.
+#[test]
+fn log_007_a_big_snapshot_is_written_in_parts() {
+    let env = Env::new();
+    env.run(&["daemon"]);
+    env.run(&["new", "s"]);
+    // Long metadata stands in for many panes.
+    let long = "x".repeat(3000);
+    for _ in 0..7 {
+        let pane = env.json(&["tab", "new", "--session", "s"])["pane_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        env.run(&["pane", "set", "--pane", &pane, &format!("note={long}")]);
+    }
+    env.run(&["debug", "snapshot"]);
+    let all = records(&env);
+    let of = |e: &str| all.iter().filter(|r| r["event"] == e).collect::<Vec<_>>();
+    let head = of("debug.snapshot");
+    assert_eq!(head.len(), 1);
+    assert_eq!(head[0]["fields"]["server"]["panes"], 8);
+    assert_eq!(head[0]["fields"]["sessions"][0]["name"], "s");
+    assert_eq!(head[0]["fields"]["parts"], 16);
+    let (tabs, panes) = (of("debug.snapshot_tab"), of("debug.snapshot_pane"));
+    assert_eq!((tabs.len(), panes.len()), (8, 8));
+    assert!(tabs.iter().all(|t| t["fields"]["tree"].is_object()));
+    assert!(panes.iter().all(|p| p["fields"]["cwd"].is_string()));
+    assert!(all.iter().all(|r| r["truncated"].is_null()));
+}

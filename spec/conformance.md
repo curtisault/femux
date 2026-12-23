@@ -257,3 +257,4 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | Requirement | Tests | Status |
 | --- | --- | --- |
 | REQ-LIFE-001 (a panic in a background task: still serving, state still saved) | femux-test `session::life_001_a_panic_holding_a_lock_does_not_stop_the_daemon`; femux-daemon `sync::tests::a_task_that_panics_starts_again_until_it_returns`, `daemon::tests::a_panicking_request_fails_alone_and_leaves_the_lock_usable` | pass |
+| REQ-LOG-001, REQ-LOG-007 (big records keep what fits; big snapshots come in parts) | femux-log `tests::log_001_a_big_record_keeps_what_fits`, `tests::log_001_big_records_are_cut_and_the_file_rotates`; femux-cli `logging::log_007_a_big_snapshot_is_written_in_parts` | pass |
