@@ -392,8 +392,9 @@ async fn store_003_snapshots_follow_layout_changes_and_a_dirty_tick() {
     let mut c = h.client().await;
     c.call(EventsSubscribe::default()).await.unwrap();
     // A layout change is saved after the debounce, once for a burst of changes.
-    let (tab, pane) = c.new_session("s").await;
+    // The debounce runs from the first change, the new session.
     let t0 = Instant::now();
+    let (tab, pane) = c.new_session("s").await;
     c.call(TabRename {
         tab_id: tab.clone(),
         title: "x".into(),
