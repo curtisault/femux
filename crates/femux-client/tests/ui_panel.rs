@@ -113,6 +113,9 @@ async fn ui_042_the_panel_shows_folds_focuses_and_resizes() {
         })
         .await
         .unwrap();
+    d.obs
+        .type_text(&second, "printf 'Run it? (y/n) '; read a\n")
+        .await;
     // The agents section reads the session directory, refreshed while the panel is open.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !rows(&d.app)

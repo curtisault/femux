@@ -174,6 +174,12 @@ enum Pending {
     InboxLine(String),
     /// The last line of an agent's pane, for the panel's `agents` section.
     PanelLine(String),
+    /// The screen of an agent being answered with `y`, `n` or `a`.
+    Answer {
+        pane: String,
+        key: String,
+        agent: String,
+    },
     /// A chunk of a pane's image (pane, image id).
     ImageRead(String, u32),
     /// The pane `prefix F` split off, to float.
@@ -1244,6 +1250,9 @@ impl App {
             (Pending::PanelLine(pane), Response::ScrollbackRead(r)) => {
                 self.panel.lines.insert(pane, last_line(&r.lines));
             }
+            (Pending::Answer { pane, key, agent }, Response::ScrollbackRead(r)) => {
+                self.answer_screen(pane, &key, &agent, &row_texts(&r.lines));
+            }
             (Pending::RenameSession(old, new), _) => {
                 if self.model.session == old {
                     self.model.session = new;
@@ -1864,25 +1873,47 @@ impl App {
         self.quiet(m::ClipboardSet { text });
     }
 
-    /// Answers a blocked agent: the letter, then enter (REQ-UI-044, REQ-UI-042).
+    /// Answers a blocked agent (REQ-UI-044, REQ-UI-042): its screen is read first, so the keys
+    /// fit the question it shows now, not the one it showed when its state was last fetched.
     fn answer_agent(&mut self, pane: &str, key: &str, name: &str, session: &str) {
-        let enter = m::InputEvent::KeyEvent(m::KeyEvent {
-            key: "enter".into(),
-            mods: vec![],
-            text: None,
-            event: m::KeyEventKind::Press,
-        });
-        let letter = m::InputEvent::KeyEvent(m::KeyEvent {
-            key: key.into(),
-            mods: vec![],
-            text: Some(key.into()),
-            event: m::KeyEventKind::Press,
-        });
+        self.send(
+            m::ScrollbackRead {
+                pane_id: pane.to_owned(),
+                from_line: 0,
+                count: 500,
+            },
+            Pending::Answer {
+                pane: pane.to_owned(),
+                key: key.to_owned(),
+                agent: format!("{name} in {session}"),
+            },
+        );
+    }
+
+    /// The screen of the agent being answered is here: types the answer, or says why not.
+    fn answer_screen(&mut self, pane: String, key: &str, agent: &str, rows: &[String]) {
+        let Some(keys) = crate::inbox::answer_keys(rows, key) else {
+            self.message = Some(format!(
+                "{agent} is not asking a question {key} answers; enter opens its pane"
+            ));
+            return;
+        };
+        let events = keys
+            .into_iter()
+            .map(|k| {
+                m::InputEvent::KeyEvent(m::KeyEvent {
+                    key: k.into(),
+                    mods: vec![],
+                    text: (k.len() == 1).then(|| k.to_owned()),
+                    event: m::KeyEventKind::Press,
+                })
+            })
+            .collect();
         self.quiet(m::PaneInput {
-            pane_id: pane.to_owned(),
-            events: vec![letter, enter],
+            pane_id: pane,
+            events,
         });
-        self.message = Some(format!("answered {key} to {name} in {session}"));
+        self.message = Some(format!("answered {key} to {agent}"));
         self.refresh_dir();
     }
 
@@ -2823,15 +2854,19 @@ impl App {
 
 /// What a pane last said (REQ-UI-044): see [`crate::inbox::said_line`].
 fn last_line(lines: &[Vec<m::Cell>]) -> String {
-    let rows: Vec<String> = lines
+    crate::inbox::said_line(&row_texts(lines))
+}
+
+/// The text of each row.
+fn row_texts(lines: &[Vec<m::Cell>]) -> Vec<String> {
+    lines
         .iter()
         .map(|l| {
             l.iter()
                 .map(|c| if c.ch.is_empty() { " " } else { c.ch.as_str() })
                 .collect::<String>()
         })
-        .collect();
-    crate::inbox::said_line(&rows)
+        .collect()
 }
 
 #[cfg(test)]
