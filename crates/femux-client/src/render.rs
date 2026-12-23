@@ -820,7 +820,10 @@ pub fn render(app: &mut App, theme: &Theme, s: &mut Surface) {
         Overlay::Palette(p) => {
             let matches = p.matches();
             let mut lines = Vec::new();
-            for (i, item) in matches.iter().enumerate().take(h.saturating_sub(6)) {
+            // Scrolled so the selection shows; the title says where it is when rows are hidden.
+            let fit = h.saturating_sub(6).max(1);
+            let first = (p.selected + 1).saturating_sub(fit);
+            for (i, item) in matches.iter().enumerate().skip(first).take(fit) {
                 let style = if i == p.selected {
                     Style::Accent
                 } else {
@@ -832,8 +835,15 @@ pub fn render(app: &mut App, theme: &Theme, s: &mut Surface) {
                     Span::new(format!("  {}", item.hint), Style::Muted),
                 ]);
             }
+            let mut title = vec![Span::new("> ", Style::Accent), Span::text(p.input.clone())];
+            if matches.len() > fit {
+                title.push(Span::new(
+                    format!("   {}/{}", p.selected + 1, matches.len()),
+                    Style::Muted,
+                ));
+            }
             let ov = PluginOverlay {
-                title: vec![Span::new("> ", Style::Accent), Span::text(p.input.clone())],
+                title,
                 lines,
                 place: femux_plugin::Place::Center,
             };

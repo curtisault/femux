@@ -261,3 +261,4 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-ARCH-004 (a daemon that cannot start says why) | femux-cli `binary::arch_004_a_daemon_that_cannot_start_says_why` | pass |
 | REQ-CLI-001 (`keys` knows plugin keys and `prefix z`) | femux-cli `cli::cli_001_every_subcommand_has_json` | pass |
 | REQ-UI-040, REQ-UI-041 (navigators open where you are) | femux-client `ui_nav::ui_040_navigators_open_on_the_attached_session_and_pane` | pass |
+| REQ-UI-043 (the palette scrolls) | femux-client `ui_overlays::ui_043_palette_scrolls_with_the_selection` | pass |

@@ -117,3 +117,21 @@ async fn ui_043_palette_fuzzy_searches_actions_and_cli_commands() {
     d.press("escape").await;
     assert!(matches!(d.app.overlay, Overlay::None));
 }
+
+/// The palette scrolls with its selection: the row Enter runs is always on screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn ui_043_palette_scrolls_with_the_selection() {
+    let mut d = Drive::new(ClientConfig::default()).await;
+    d.press_all(&["ctrl+space", ":"]).await;
+    for _ in 0..45 {
+        d.app
+            .on_key(femux_client::keys::key("down"), std::time::Instant::now());
+    }
+    let Overlay::Palette(p) = &d.app.overlay else {
+        panic!("palette closed")
+    };
+    let (label, total) = (p.matches()[45].label.clone(), p.matches().len());
+    let screen = d.screen();
+    assert!(screen.contains(&format!("> {label}")), "{label}:\n{screen}");
+    assert!(screen.contains(&format!("46/{total}")), "{screen}");
+}
