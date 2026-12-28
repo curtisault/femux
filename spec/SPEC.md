@@ -100,4 +100,4 @@ former single-file spec. Code comments and other files cite them, so they keep t
 | [config.example.toml](config.example.toml) | Every config key with its default | 10 |
 | [conformance.md](conformance.md) | Each requirement and the tests that cover it | |
 | [design/](design/README.md) | Mocks of the TUI | |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | The original design rationale | |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | How the parts fit together, and why | |

@@ -4,6 +4,8 @@ What each version holds, and when it is done.
 
 Each minor version is one feature set and one GitButler branch named `v0.N.0`. Patch branches `v0.N.1`, `v0.N.2`, … stack on it and hold only review fixes and hotfixes. A branch is done when every requirement it lists has a passing test in `spec/conformance.md`.
 
+An accepted stack merges to `main` in order and is tagged. A fix that a later version needs in an earlier one goes on the earlier version's patch branch.
+
 Note (0.11.1): 0.11.1 is a feature patch at the user's request, as 0.8.1–0.8.3 were: it stacks on `v0.11.0` and adds the debug tooling needed to diagnose 0.11.0's agent-state fixes in daily use.
 
 | Version | Requirements | Acceptance |

@@ -11,4 +11,4 @@ The harness and what each kind of test must cover.
 - REQ-TEST-005: Client rendering tests run against a virtual terminal (vt100 crate) and compare rendered output.
   Note: not the vt100 crate. The client's tests render into a termwiz `Surface`, and femux-cli's `paint` test runs the client in a pane of another femux, whose terminal engine holds what a host would show.
 - REQ-TEST-006: Agent detection tests feed scripted process states and output into the daemon and assert on `agent.state` and `agent.source`.
-- REQ-TEST-007: The spec's structure is tested: its links resolve, SPEC.md maps every feature file, each requirement ID is defined once, decision records are named and listed as `spec/adr/README.md` says, and the message, event and command tables match the schemas and the CLI.
+- REQ-TEST-007: The spec's structure is tested: its links resolve, SPEC.md maps every feature file, each requirement ID is defined once, decision records are named and listed as `spec/adr/README.md` says, the crate table in ARCHITECTURE.md matches the manifests, and the message, event and command tables match the schemas and the CLI.

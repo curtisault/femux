@@ -445,3 +445,44 @@ fn test_007_decision_records_are_named_and_listed() {
         assert!(index.contains(&name.to_owned()), "README.md lacks {name}");
     }
 }
+
+/// ARCHITECTURE.md's crate table: every crate, and the femux crates each one uses.
+#[test]
+fn test_007_architecture_lists_every_crate() {
+    let uses = |manifest: &str| -> Vec<String> {
+        deps(manifest)
+            .into_iter()
+            .filter(|d| d.starts_with("femux-") && !d.starts_with("femux-plugin-"))
+            .collect()
+    };
+    let mut want = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(root().join("crates")).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        if name.starts_with("femux-") {
+            want.insert(name.clone(), uses(&format!("crates/{name}/Cargo.toml")));
+        }
+    }
+    let plugins = plugin_dirs()
+        .iter()
+        .flat_map(|p| uses(&format!("crates/plugins/{p}/Cargo.toml")))
+        .collect();
+    want.insert("plugins/*".to_owned(), plugins);
+    for used in want.values_mut() {
+        used.sort();
+        used.dedup();
+    }
+
+    let text = read("spec/ARCHITECTURE.md");
+    let (_, table) = text.split_once("\n| Crate |").expect("the crate table");
+    let listed: std::collections::BTreeMap<String, Vec<String>> = table
+        .lines()
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+        .map(|l| {
+            let cells: Vec<&str> = l.split('|').map(str::trim).collect();
+            let used = code_spans(cells[3]).map(str::to_owned).collect();
+            (cells[1].trim_matches('`').to_owned(), used)
+        })
+        .collect();
+    assert_eq!(listed, want, "ARCHITECTURE.md (left), manifests (right)");
+}
