@@ -46,6 +46,20 @@ const UI_LIBS: &[&str] = &[
     "cursive",
 ];
 
+/// Every file under `dir`, folders included.
+fn rust_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(rust_files(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
 #[test]
 fn arch_001_daemon_has_no_ui_dependencies() {
     let d = deps("crates/femux-daemon/Cargo.toml");
@@ -54,10 +68,10 @@ fn arch_001_daemon_has_no_ui_dependencies() {
         assert!(!d.iter().any(|x| x == lib), "femux-daemon depends on {lib}");
     }
     // Code only: the docs say what the daemon does not contain.
-    let src: String = std::fs::read_dir(root().join("crates/femux-daemon/src"))
-        .unwrap()
-        .flat_map(|e| {
-            std::fs::read_to_string(e.unwrap().path())
+    let src: String = rust_files(&root().join("crates/femux-daemon/src"))
+        .iter()
+        .flat_map(|p| {
+            std::fs::read_to_string(p)
                 .unwrap()
                 .lines()
                 .filter(|l| !l.trim_start().starts_with("//"))
