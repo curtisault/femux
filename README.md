@@ -93,11 +93,19 @@ then to output heuristics. `ctrl+space i` opens the inbox of blocked, failed and
 agents across sessions; `y` or `n` answers the selected one. From scripts:
 
 ```sh
-femux agent list             # each agent's pane id and state
-PANE=$(femux --json agent list | jq -r '.agents[0].pane_id')
-femux agent wait "$PANE" --until done --timeout 600
-femux agent prompt "$PANE" "run the tests" --wait
-femux agent explain "$PANE"  # why femux thinks the agent is in that state
+femux agent list             # each agent's pane and state
+femux agent wait api:2.1 --until done --timeout 600
+femux agent prompt api:2.1 "run the tests" --wait
+femux agent explain api:2.1  # why femux thinks the agent is in that state
+```
+
+`api:2.1` is the first pane of session `api`'s second tab; a tab's title works in place of its
+number. Any other program can be driven the same way:
+
+```sh
+femux pane send -p api:1.1 "cargo test"                       # type it and press Enter
+femux pane wait -p api:1.1 --for "test result" --timeout 600  # or --quiet 5, or --exit
+femux pane send -p api:1.1 --key ctrl+c
 ```
 
 `[notify]` in the config plays a sound, shows a desktop notification or calls a webhook

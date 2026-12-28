@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use femux_plugin::{
     Binding, CliArg, CliCommand, CliCore, CliFlag, CliInput, CliOutput, CliPlugin, ClientPlugin,
-    Plugin, Table,
+    Plugin, Table, pane_addresses, resolve_pane, type_into,
 };
 use femux_proto::msg as m;
 use femux_proto::{Event, Response};
@@ -60,14 +60,14 @@ fn err(e: femux_proto::ErrorBody) -> String {
     e.message
 }
 
-/// The pane a command means: the argument, else `$FEMUX_PANE`.
-fn pane_of(input: &CliInput, core: &dyn CliCore) -> Result<String, String> {
-    input
-        .args
-        .first()
-        .cloned()
-        .or_else(|| core.pane())
-        .ok_or_else(|| "no pane: run inside femux or name one".to_owned())
+/// The pane a command means: the argument (REQ-CLI-004), else `$FEMUX_PANE`.
+fn pane_of(input: &CliInput, core: &mut dyn CliCore) -> Result<String, String> {
+    match input.args.first() {
+        Some(p) => resolve_pane(core, p),
+        None => core
+            .pane()
+            .ok_or_else(|| "no pane: run inside femux or name one".to_owned()),
+    }
 }
 
 fn info(core: &mut dyn CliCore, pane: &str) -> Result<m::PaneInfoOk, String> {
@@ -113,34 +113,6 @@ fn ago(since: Option<u64>) -> String {
         0..60 => format!("{secs}s"),
         60..3600 => format!("{}m", secs / 60),
         _ => format!("{}h", secs / 3600),
-    }
-}
-
-fn all_panes(core: &mut dyn CliCore) -> Result<Vec<String>, String> {
-    let sessions = match core.request(m::SessionList {}.into()).map_err(err)? {
-        Response::SessionList(l) => l.sessions,
-        other => return Err(format!("unexpected answer {other:?}")),
-    };
-    let mut out = Vec::new();
-    for s in sessions {
-        let Response::SessionTabs(t) = core
-            .request(m::SessionTabs { name: s.name }.into())
-            .map_err(err)?
-        else {
-            continue;
-        };
-        for tab in t.tabs {
-            collect(&tab.tree, &mut out);
-            out.extend(tab.floats.into_iter().map(|f| f.id));
-        }
-    }
-    Ok(out)
-}
-
-fn collect(n: &m::LayoutNode, out: &mut Vec<String>) {
-    match n {
-        m::LayoutNode::PaneNode(p) => out.push(p.id.clone()),
-        m::LayoutNode::SplitNode(s) => s.children.iter().for_each(|c| collect(c, out)),
     }
 }
 
@@ -250,7 +222,9 @@ impl CliPlugin for Cli {
             CliCommand {
                 name: "agent wait",
                 about: "Wait until a pane's agent reaches a state",
-                args: vec![pane_arg("Pane id (default: this pane)")],
+                args: vec![pane_arg(
+                    "Pane id or address such as api:2.1 (default: this pane)",
+                )],
                 flags: vec![
                     CliFlag {
                         name: "until",
@@ -267,7 +241,7 @@ impl CliPlugin for Cli {
                 args: vec![
                     CliArg {
                         name: "pane",
-                        help: "Pane id",
+                        help: "Pane id or address such as api:2.1",
                         required: true,
                     },
                     CliArg {
@@ -289,7 +263,9 @@ impl CliPlugin for Cli {
             CliCommand {
                 name: "agent explain",
                 about: "Print the evidence behind a pane's agent state",
-                args: vec![pane_arg("Pane id (default: this pane)")],
+                args: vec![pane_arg(
+                    "Pane id or address such as api:2.1 (default: this pane)",
+                )],
                 ..Default::default()
             },
         ]
@@ -304,10 +280,12 @@ impl CliPlugin for Cli {
         match cmd {
             "agent list" => {
                 let mut rows = Vec::new();
-                for p in all_panes(core)? {
-                    let Ok(i) = info(core, &p) else { continue };
+                for a in pane_addresses(core)? {
+                    let Ok(i) = info(core, &a.id) else { continue };
                     if input.flag("all") || i.meta.contains_key("agent.state") {
-                        rows.push(agent_json(&i));
+                        let mut row = agent_json(&i);
+                        row["address"] = json!(a.to_string());
+                        rows.push(row);
                     }
                 }
                 let s = |v: &serde_json::Value| v.as_str().unwrap_or("-").to_owned();
@@ -315,9 +293,8 @@ impl CliPlugin for Cli {
                     .iter()
                     .map(|r| {
                         format!(
-                            "{:<6} {:<10} {:<12} {:<8} {:<9} {}",
-                            s(&r["pane_id"]),
-                            s(&r["session"]),
+                            "{:<14} {:<12} {:<8} {:<9} {}",
+                            s(&r["address"]),
                             s(&r["name"]),
                             s(&r["state"]),
                             s(&r["source"]),
@@ -345,22 +322,9 @@ impl CliPlugin for Cli {
                 }
             }
             "agent prompt" => {
-                let pane = input.args[0].clone();
+                let pane = pane_of(input, core)?;
                 let text = input.args[1].clone();
-                let enter = m::InputEvent::KeyEvent(m::KeyEvent {
-                    key: "enter".into(),
-                    mods: vec![],
-                    text: None,
-                    event: m::KeyEventKind::Press,
-                });
-                core.request(
-                    m::PaneInput {
-                        pane_id: pane.clone(),
-                        events: vec![m::InputEvent::Paste(m::Paste { text: text.clone() }), enter],
-                    }
-                    .into(),
-                )
-                .map_err(err)?;
+                core.request(type_into(&pane, &text, true)).map_err(err)?;
                 if !input.flag("wait") {
                     return Ok(CliOutput {
                         text: String::new(),

@@ -273,3 +273,5 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-UI-013, REQ-UI-020 (pane headers, state borders, tab glyphs) | femux-client `ui_headers::ui_013_split_panes_say_which_agent_they_hold_and_its_state`; femux-test `scheme::layout_config_sets_the_scheme_and_gaps` | pass |
 | REQ-UI-044, REQ-UI-042 (the question in the row; y/n only where they answer) | femux-client `inbox::tests::ui_044_a_question_is_shown_with_what_it_is_about`, `ui_panel::ui_042_the_panel_shows_folds_focuses_and_resizes` | pass |
 | REQ-UI-032 (agents waiting in other sessions) | femux-client `ui_inbox::ui_032_agents_waiting_in_other_sessions_are_counted`; femux-plugin-infobar `tests::agents_and_notifications_render_from_the_context` | pass |
+| REQ-CLI-004 | femux-plugin `address_tests::cli_004_addresses_name_a_pane_by_session_tab_and_number` | pass |
+| REQ-CLI-005 | femux-cli `cli::cli_005_send_and_wait_drive_a_pane_by_its_address` | pass |

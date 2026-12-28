@@ -9,6 +9,7 @@ mod conn;
 mod debug;
 mod integration;
 mod layouts;
+mod pane_io;
 mod plugins;
 
 use std::io;
@@ -89,7 +90,7 @@ enum Cmd {
     /// Tabs: new, close, rename, select.
     #[command(subcommand)]
     Tab(TabCmd),
-    /// Panes: split, close, focus, resize, info, set, cat, signal, respawn.
+    /// Panes: split, close, focus, resize, info, set, cat, send, wait, signal, respawn.
     #[command(subcommand)]
     Pane(PaneCmd),
     /// Layout templates: save, load, list, export.
@@ -119,7 +120,7 @@ enum Cmd {
 /// Which pane a command acts on: `--pane`, else `$FEMUX_PANE` (REQ-CLI-002).
 #[derive(Args, Clone)]
 struct PaneSel {
-    /// Pane id (defaults to $FEMUX_PANE).
+    /// The pane: its id, or session:tab.pane such as api:2.1 (defaults to $FEMUX_PANE).
     #[arg(long, short = 'p')]
     pane: Option<String>,
 }
@@ -178,7 +179,7 @@ enum PaneCmd {
         #[command(flatten)]
         sel: PaneSel,
     },
-    /// Focus a pane by id, or the neighbor in a direction (h, j, k, l).
+    /// Focus a pane by id or address, or the neighbor in a direction (h, j, k, l).
     Focus {
         target: String,
         #[command(flatten)]
@@ -210,6 +211,39 @@ enum PaneCmd {
     Cat {
         #[arg(long, default_value = "50")]
         lines: u32,
+        #[command(flatten)]
+        sel: PaneSel,
+    },
+    /// Type text and Enter into the pane, or press keys.
+    Send {
+        /// What to type; several words are joined with spaces.
+        #[arg(required_unless_present = "key")]
+        text: Vec<String>,
+        /// Press this key after the text, as in the config: ctrl+c, escape, up (repeatable).
+        /// No Enter is added.
+        #[arg(long, short = 'k')]
+        key: Vec<String>,
+        /// Leave the text on the command line without pressing Enter.
+        #[arg(long)]
+        no_enter: bool,
+        #[command(flatten)]
+        sel: PaneSel,
+    },
+    /// Wait for text on the pane's screen, for silence, or for its process to end.
+    #[command(group = clap::ArgGroup::new("what").required(true))]
+    Wait {
+        /// Until a line on the screen, or one printed from now on, matches this regex.
+        #[arg(long = "for", value_name = "REGEX", group = "what")]
+        until: Option<String>,
+        /// Until it has printed nothing for this many seconds.
+        #[arg(long, value_name = "SECONDS", group = "what", value_parser = seconds)]
+        quiet: Option<Duration>,
+        /// Until its process ends; prints the exit code.
+        #[arg(long, group = "what")]
+        exit: bool,
+        /// Give up after this many seconds (exit 1).
+        #[arg(long, value_name = "SECONDS", value_parser = seconds)]
+        timeout: Option<Duration>,
         #[command(flatten)]
         sel: PaneSel,
     },
@@ -465,10 +499,14 @@ fn err<T>(e: femux_proto::ErrorBody) -> Result<T, String> {
     Err(format!("{}: {}", e.code.as_str(), e.message))
 }
 
-fn pane_of(conn: &Conn, sel: &Option<String>) -> Result<String, String> {
-    sel.clone()
-        .or_else(|| conn.env_pane())
-        .ok_or_else(|| "no pane: run inside femux or pass --pane".to_owned())
+/// The pane `--pane` names (REQ-CLI-004), else the one the command runs in.
+fn pane_of(conn: &mut Conn, sel: &Option<String>) -> Result<String, String> {
+    match sel {
+        Some(p) => femux_plugin::resolve_pane(conn, p),
+        None => conn
+            .env_pane()
+            .ok_or_else(|| "no pane: run inside femux or pass --pane".to_owned()),
+    }
 }
 
 /// The session a command means: `--session`, the current pane's, or the only one.
@@ -538,6 +576,15 @@ fn direction(s: &str) -> Result<m::Direction, String> {
         "l" | "right" => m::Direction::L,
         _ => return Err(format!("direction {s:?} is not h, j, k or l")),
     })
+}
+
+/// `2`, `0.5` or `2s`.
+fn seconds(s: &str) -> Result<Duration, String> {
+    s.trim_end_matches('s')
+        .parse()
+        .ok()
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+        .ok_or_else(|| "not a number of seconds".to_owned())
 }
 
 fn joined(cmd: &[String]) -> Option<String> {
@@ -719,7 +766,7 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     preselect,
                     cmd,
                 } => {
-                    let pane = pane_of(&c, &sel.pane)?;
+                    let pane = pane_of(&mut c, &sel.pane)?;
                     let dir = match dir.as_str() {
                         "h" => m::SplitDir::H,
                         "v" => m::SplitDir::V,
@@ -739,7 +786,7 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     ok(r.pane_id.clone(), json!({"pane_id": r.pane_id}))
                 }
                 PaneCmd::Close { sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
+                    let pane = pane_of(&mut c, &sel.pane)?;
                     c.call(m::LayoutClose {
                         pane_id: pane.clone(),
                     })
@@ -747,10 +794,10 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     ok("", json!({"pane_id": pane}))
                 }
                 PaneCmd::Focus { target, sel } => {
-                    let (pane_id, dir) = if is_ulid(target) {
-                        (target.clone(), None)
+                    let (pane_id, dir) = if is_ulid(target) || target.contains(':') {
+                        (pane_of(&mut c, &Some(target.clone()))?, None)
                     } else {
-                        (pane_of(&c, &sel.pane)?, Some(direction(target)?))
+                        (pane_of(&mut c, &sel.pane)?, Some(direction(target)?))
                     };
                     let r = c
                         .call(m::LayoutFocus {
@@ -762,7 +809,7 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     ok(r.pane_id.clone(), json!({"pane_id": r.pane_id}))
                 }
                 PaneCmd::Resize { dir, delta, sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
+                    let pane = pane_of(&mut c, &sel.pane)?;
                     c.call(m::LayoutResize {
                         pane_id: pane.clone(),
                         dir: direction(dir)?,
@@ -772,7 +819,7 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     ok("", json!({"pane_id": pane}))
                 }
                 PaneCmd::Info { sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
+                    let pane = pane_of(&mut c, &sel.pane)?;
                     let i = c.call(m::PaneInfo { pane_id: pane }).or_else(err)?;
                     let mut text = format!(
                         "id: {}\ntab: {}\nsession: {}\npid: {}\ncwd: {}\nfg: {} ({})\ntitle: {}",
@@ -787,7 +834,7 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     ok(text, info_json(&i))
                 }
                 PaneCmd::Set { kv, unset, sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
+                    let pane = pane_of(&mut c, &sel.pane)?;
                     let mut set = std::collections::BTreeMap::new();
                     for pair in kv {
                         let (k, v) = pair
@@ -804,7 +851,7 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     ok("", json!({"pane_id": pane, "set": set, "unset": unset}))
                 }
                 PaneCmd::Cat { lines, sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
+                    let pane = pane_of(&mut c, &sel.pane)?;
                     let n = (*lines).max(1);
                     let r = c
                         .call(m::ScrollbackRead {
@@ -831,8 +878,32 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     let out = out.split_off(keep);
                     ok(out.join("\n"), json!({"lines": out}))
                 }
+                PaneCmd::Send {
+                    text,
+                    key,
+                    no_enter,
+                    sel,
+                } => {
+                    let pane = pane_of(&mut c, &sel.pane)?;
+                    pane_io::send(&mut c, &pane, &text.join(" "), key, *no_enter)
+                }
+                PaneCmd::Wait {
+                    until,
+                    quiet,
+                    exit: _,
+                    timeout,
+                    sel,
+                } => {
+                    let pane = pane_of(&mut c, &sel.pane)?;
+                    let what = match (until, quiet) {
+                        (Some(re), _) => pane_io::Until::Text(re),
+                        (_, Some(d)) => pane_io::Until::Quiet(*d),
+                        _ => pane_io::Until::Exit,
+                    };
+                    pane_io::wait(&mut c, &pane, what, *timeout)
+                }
                 PaneCmd::Signal { sig, sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
+                    let pane = pane_of(&mut c, &sel.pane)?;
                     let sig = match sig.to_ascii_uppercase().as_str() {
                         "SIGINT" | "INT" => m::Signal::Sigint,
                         "SIGTERM" | "TERM" => m::Signal::Sigterm,
@@ -849,7 +920,7 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     ok("", json!({"pane_id": pane}))
                 }
                 PaneCmd::Respawn { sel, cmd } => {
-                    let pane = pane_of(&c, &sel.pane)?;
+                    let pane = pane_of(&mut c, &sel.pane)?;
                     c.call(m::PaneRespawn {
                         pane_id: pane.clone(),
                         cmd: joined(cmd),
@@ -984,7 +1055,7 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     return ok("", json!({"ignored": true}));
                 }
                 let mut c = connect(socket)?;
-                let pane = pane_of(&c, &None)?;
+                let pane = pane_of(&mut c, &None)?;
                 let since = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis())

@@ -65,6 +65,8 @@ const LEAVES: &[&[&str]] = &[
     &["pane", "info"],
     &["pane", "set"],
     &["pane", "cat"],
+    &["pane", "send"],
+    &["pane", "wait"],
     &["pane", "signal"],
     &["pane", "respawn"],
     &["layout", "save"],
@@ -688,4 +690,113 @@ fn cfg_001_002_launch_from_a_file_and_from_flags() {
     let e = env.json(&["launch", "bad", "--detach"]);
     let e = e["error"].as_str().unwrap();
     assert!(e.contains("bad.toml") && e.contains("line 2"), "{e}");
+}
+
+/// REQ-CLI-004, REQ-CLI-005: a script drives a pane by its address, with no pane id and no
+/// sleeps.
+#[test]
+fn cli_005_send_and_wait_drive_a_pane_by_its_address() {
+    let env = Env::new();
+    daemon(&env);
+    let at = "s:1.1";
+    env.run(&["pane", "wait", "-p", at, "--for", r"\$", "--timeout", "10"]);
+    env.run(&["pane", "send", "-p", at, "echo", "sum-$((20+22))"]);
+    let hit = env.json(&[
+        "pane",
+        "wait",
+        "-p",
+        at,
+        "--for",
+        "sum-4[0-9]",
+        "--timeout",
+        "10",
+    ]);
+    assert_eq!(hit["line"], "sum-42", "{hit}");
+    // Output that scrolled away between two looks still counts.
+    env.run(&[
+        "pane",
+        "send",
+        "-p",
+        at,
+        "sleep 0.5; echo early-$((1+1)); seq 1 300",
+    ]);
+    let hit = env.json(&[
+        "pane",
+        "wait",
+        "-p",
+        at,
+        "--for",
+        "early-2",
+        "--timeout",
+        "10",
+    ]);
+    assert_eq!(hit["line"], "early-2", "{hit}");
+    env.run(&[
+        "pane",
+        "wait",
+        "-p",
+        at,
+        "--quiet",
+        "0.3",
+        "--timeout",
+        "10",
+    ]);
+    // --no-enter leaves the text; the keys then edit it.
+    env.run(&["pane", "send", "-p", at, "--no-enter", "echo never"]);
+    env.run(&["pane", "send", "-p", at, "-k", "ctrl+u"]);
+    env.run(&["pane", "send", "-p", at, "echo", "clean-$((3+4))"]);
+    env.run(&[
+        "pane",
+        "wait",
+        "-p",
+        at,
+        "--for",
+        "^clean-7",
+        "--timeout",
+        "10",
+    ]);
+    // What cannot work says why.
+    let late = env.json(&[
+        "pane",
+        "wait",
+        "-p",
+        at,
+        "--for",
+        "nope",
+        "--timeout",
+        "0.2",
+    ]);
+    assert_eq!(late["error"], "timed out");
+    for (args, says) in [
+        (
+            &["pane", "send", "-p", at, "-k", "ctrl+entr"][..],
+            "not a key",
+        ),
+        (&["pane", "info", "-p", "s:9.1"], "no tab"),
+        (&["pane", "info", "-p", "nope"], "not a pane"),
+        (&["pane", "wait", "-p", at, "--for", "("], "regex"),
+    ] {
+        let v = env.json(args);
+        assert!(v["error"].as_str().unwrap().contains(says), "{args:?}: {v}");
+    }
+    // The exit code of the pane's process.
+    let waiter = env
+        .cmd(&[
+            "--json",
+            "pane",
+            "wait",
+            "-p",
+            at,
+            "--exit",
+            "--timeout",
+            "10",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    env.run(&["pane", "send", "-p", at, "exit 3"]);
+    let out = waiter.wait_with_output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["exit"], 3, "{v}");
 }
