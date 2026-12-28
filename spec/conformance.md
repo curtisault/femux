@@ -276,3 +276,4 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-CLI-004 | femux-plugin `address_tests::cli_004_addresses_name_a_pane_by_session_tab_and_number` | pass |
 | REQ-CLI-005 | femux-cli `cli::cli_005_send_and_wait_drive_a_pane_by_its_address` | pass |
 | REQ-PLUG-004 (`git tab` starts a command) | femux-cli `plugins08::git_worktree_tabs_open_list_and_go`; femux-plugin `address_tests::shell_line_quotes_only_what_a_shell_would_split` | pass |
+| REQ-AGT-006 | femux-cli `agents::agt_006_agents_cut_off_by_a_restart_are_resumed`; femux-plugin-agents `resume_tests::agt_006_only_an_id_reaches_the_shell` | pass |

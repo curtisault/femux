@@ -89,6 +89,7 @@ const LEAVES: &[&[&str]] = &[
     &["agent", "wait"],
     &["agent", "prompt"],
     &["agent", "explain"],
+    &["agent", "resume"],
     &["notify", "test"],
     &["hosts", "add"],
     &["hosts", "list"],

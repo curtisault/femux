@@ -142,3 +142,78 @@ fn agent_prompt_types_text_and_enter() {
     let status = exit_within(&mut child, Duration::from_secs(10)).expect("prompt --wait returns");
     assert!(status.success());
 }
+
+/// REQ-AGT-006: after a restart the agents it cut off are resumed on request, and an agent that
+/// had ended before is not.
+#[test]
+fn agt_006_agents_cut_off_by_a_restart_are_resumed() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.dir.path().join("config/femux")).unwrap();
+    std::fs::write(
+        env.dir.path().join("config/femux/config.toml"),
+        "[restore]\nenabled = true\n",
+    )
+    .unwrap();
+    // A `claude` that says how it was called.
+    let bin = env.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\necho \"called: $*\"\n").unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let start = || {
+        assert!(
+            env.cmd(&["daemon"])
+                .env("PATH", &path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    start();
+    env.run(&["new", "s"]);
+    env.run(&["tab", "new", "--session", "s"]);
+    let set = |at: &str, state: &str, id: &str| {
+        env.run(&[
+            "pane",
+            "set",
+            "-p",
+            at,
+            &format!("agent.state={state}"),
+            "agent.source=hook",
+            "agent.since=1000",
+            "agent.name=claude-code",
+            &format!("agent.session=claude-code:{id}"),
+        ]);
+    };
+    set("s:1.1", "working", "cut-off");
+    set("s:2.1", "idle", "ended");
+    env.stop_daemon();
+    wait_until("stopped", Duration::from_secs(5), || !env.socket().exists());
+    start();
+    wait_until("the restart noticed", Duration::from_secs(10), || {
+        let i = env.json(&["pane", "info", "-p", "s:1.1"]);
+        i["meta"]["agent.interrupted"] == "1" && i["meta"]["agent.state"].is_null()
+    });
+    // Nothing runs by itself.
+    assert!(!env.run(&["pane", "cat", "-p", "s:1.1"]).contains("called"));
+    let v = env.json(&["agent", "resume", "--all"]);
+    assert_eq!(v["resumed"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["resumed"][0]["command"], "claude --resume cut-off");
+    let hit = env.json(&[
+        "pane",
+        "wait",
+        "-p",
+        "s:1.1",
+        "--for",
+        "^called",
+        "--timeout",
+        "10",
+    ]);
+    assert_eq!(hit["line"], "called: --resume cut-off", "{hit}");
+    let none = env.json(&["agent", "resume", "--all"]);
+    assert_eq!(none["resumed"].as_array().unwrap().len(), 0, "{none}");
+    // By name, also the one that had ended.
+    let v = env.json(&["agent", "resume", "s:2.1"]);
+    assert_eq!(v["resumed"][0]["command"], "claude --resume ended", "{v}");
+}

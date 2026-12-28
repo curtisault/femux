@@ -568,6 +568,14 @@ impl Agents {
         let mut out = Vec::new();
         if stale {
             out.push(forget(&i.id, FORGET));
+            let running = i
+                .meta
+                .get("agent.state")
+                .is_some_and(|s| s != "idle" && s != "exited");
+            if i.restored && running && i.meta.contains_key("agent.session") {
+                // `femux agent resume --all` starts what the restart cut off, and only that.
+                out.push(set(&i.id, "agent.interrupted", "1"));
+            }
         }
         if w.name.is_none() || w.fg_pid == 0 || (own && agent.is_none() && w.direct.is_none()) {
             return out;
@@ -807,6 +815,15 @@ const FORGET: &[&str] = &[
     "agent.evidence",
     "agent.name",
 ];
+
+fn set(pane: &str, key: &str, value: &str) -> Request {
+    m::PaneSetMeta {
+        pane_id: pane.to_owned(),
+        set: Some([(key.to_owned(), value.to_owned())].into()),
+        unset: None,
+    }
+    .into()
+}
 
 fn forget(pane: &str, keys: &[&str]) -> Request {
     m::PaneSetMeta {

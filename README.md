@@ -115,6 +115,9 @@ there, and starts the agent in it.
 femux git tab fix-login -- claude "fix the login redirect"
 ```
 
+With `[restore] enabled = true`, sessions come back after the daemon or the machine restarts,
+and `femux agent resume --all` continues the conversations that were cut off. It needs the hooks.
+
 `[notify]` in the config plays a sound, shows a desktop notification or calls a webhook
 when an agent finishes, blocks or fails. `femux notify test` tries the actions out.
 

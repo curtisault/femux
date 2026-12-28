@@ -172,6 +172,49 @@ pub fn wait_for(
     }
 }
 
+/// The command that continues the conversation a hook recorded in `agent.session`
+/// (`<agent>:<id>`). `None` for an agent without one, or an id that is not one.
+fn resume_line(session: &str) -> Option<String> {
+    let (agent, id) = session.split_once(':')?;
+    let start = match agent {
+        "claude-code" => "claude --resume",
+        "codex" => "codex resume",
+        "opencode" => "opencode --session",
+        "cursor" => "cursor-agent --resume",
+        _ => return None,
+    };
+    // Any program in the pane can set metadata: nothing but an id may reach the shell.
+    let fine = id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    fine.then(|| format!("{start} {id}"))
+}
+
+/// Types the resume command at a pane's prompt; the command, or why not.
+fn resume(core: &mut dyn CliCore, i: &m::PaneInfoOk) -> Result<String, String> {
+    let line = i
+        .meta
+        .get("agent.session")
+        .ok_or("no agent of this pane reported a conversation (are its hooks installed?)")
+        .and_then(|s| resume_line(s).ok_or("its agent cannot be resumed by femux"))?;
+    // In the pane the command itself runs in, the shell reads the line right after.
+    if i.fg_pid != i.pid && core.pane().as_deref() != Some(i.id.as_str()) {
+        return Err(format!("{} is running there", i.fg_cmd));
+    }
+    core.request(type_into(&i.id, &line, true)).map_err(err)?;
+    core.request(
+        m::PaneSetMeta {
+            pane_id: i.id.clone(),
+            set: None,
+            unset: Some(vec!["agent.interrupted".into()]),
+        }
+        .into(),
+    )
+    .map_err(err)?;
+    Ok(line)
+}
+
 fn timeout_of(input: &CliInput) -> Result<Option<Duration>, String> {
     input
         .value("timeout")
@@ -258,6 +301,19 @@ impl CliPlugin for Cli {
                     },
                     timeout,
                 ],
+                ..Default::default()
+            },
+            CliCommand {
+                name: "agent resume",
+                about: "Continue the conversation a pane's agent had, for example after a restart",
+                args: vec![pane_arg(
+                    "Pane id or address such as api:2.1 (default: this pane)",
+                )],
+                flags: vec![CliFlag {
+                    name: "all",
+                    help: "In every pane whose agent was running when the daemon stopped",
+                    value: false,
+                }],
                 ..Default::default()
             },
             CliCommand {
@@ -355,6 +411,49 @@ impl CliPlugin for Cli {
                     None => Err("timed out waiting for the agent".into()),
                 }
             }
+            "agent resume" => {
+                let all = input.flag("all");
+                if all && !input.args.is_empty() {
+                    return Err("give a pane or --all, not both".into());
+                }
+                let mut rows = Vec::new();
+                if all {
+                    for a in pane_addresses(core)? {
+                        let Ok(i) = info(core, &a.id) else { continue };
+                        if i.restored && i.meta.contains_key("agent.interrupted") {
+                            rows.push((a.to_string(), a.id, resume(core, &i)));
+                        }
+                    }
+                } else {
+                    let pane = pane_of(input, core)?;
+                    let i = info(core, &pane)?;
+                    let line = resume(core, &i)?;
+                    rows.push((pane.clone(), pane, Ok(line)));
+                }
+                let text = rows
+                    .iter()
+                    .map(|(at, _, r)| match r {
+                        Ok(line) => format!("{at}  {line}"),
+                        Err(e) => format!("{at}  not resumed: {e}"),
+                    })
+                    .collect::<Vec<_>>();
+                let json = rows
+                    .iter()
+                    .map(|(_, id, r)| match r {
+                        Ok(line) => json!({ "pane_id": id, "command": line }),
+                        Err(e) => json!({ "pane_id": id, "error": e }),
+                    })
+                    .collect::<Vec<_>>();
+                Ok(CliOutput {
+                    text: if rows.is_empty() {
+                        "no agent was interrupted".into()
+                    } else {
+                        text.join("\n")
+                    },
+                    json: json!({ "resumed": json }),
+                    attach: None,
+                })
+            }
             "agent explain" => {
                 let pane = pane_of(input, core)?;
                 let i = info(core, &pane)?;
@@ -378,6 +477,31 @@ impl CliPlugin for Cli {
                 })
             }
             other => Err(format!("unknown command {other}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::resume_line;
+
+    #[test]
+    fn agt_006_only_an_id_reaches_the_shell() {
+        assert_eq!(
+            resume_line("claude-code:0f3a-11").as_deref(),
+            Some("claude --resume 0f3a-11")
+        );
+        assert_eq!(resume_line("codex:a").as_deref(), Some("codex resume a"));
+        for bad in [
+            "claude-code:x; ls",
+            "claude-code:$(ls)",
+            "claude-code:-x",
+            "claude-code:",
+            "claude-code:a\nb",
+            "vim:a",
+            "a",
+        ] {
+            assert_eq!(resume_line(bad), None, "{bad}");
         }
     }
 }
