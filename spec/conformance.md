@@ -55,7 +55,7 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-PROTO-041 | femux-test `protocol::proto_041_full_frame_after_attach_and_events_lost` | pass |
 | REQ-BUILD-001 | femux-test `repo::build_001_pinned_zig_build`; CI `cargo build` | pass |
 | REQ-BUILD-002 | femux-test `repo::build_002_rust_is_pinned` | pass |
-| REQ-BUILD-003 | femux-test `repo::build_003_ci_runs_lint_and_tests_on_both_platforms` | pass |
+| REQ-BUILD-003 | femux-test `repo::build_003_ci_runs_lint_and_tests` | pass |
 | REQ-TEST-003 | femux-proto `schema::every_message_matches_its_schema_both_ways`, `schema::invalid_bodies_are_rejected_by_schema_and_decoder` | pass |
 | REQ-TEST-001 | femux-test `acceptance::create_split_ls_detach_reattach` (uses `screen` and `screen_text`) | pass |
 | REQ-TEST-002 | femux-test `repo::test_002_every_milestone_requirement_is_mapped` | pass |
@@ -262,3 +262,22 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-CLI-001 (`keys` knows plugin keys and `prefix z`) | femux-cli `cli::cli_001_every_subcommand_has_json` | pass |
 | REQ-UI-040, REQ-UI-041 (navigators open where you are) | femux-client `ui_nav::ui_040_navigators_open_on_the_attached_session_and_pane` | pass |
 | REQ-UI-043 (the palette scrolls) | femux-client `ui_overlays::ui_043_palette_scrolls_with_the_selection` | pass |
+
+## 0.12.0
+
+| Requirement | Tests | Status |
+| --- | --- | --- |
+| REQ-AGT-002, REQ-PTY-002 (agents by link name, script, pane command and config; exit on every platform; no state from before a restart) | femux-plugin-agents `detect::agt_002_a_binary_named_after_its_version_goes_by_its_link`, `detect::agt_002_an_agent_started_as_the_panes_command_is_tracked`, `detect::agt_002_an_agent_that_quits_is_exited_then_idle_and_forgotten`, `detect::agt_002_a_state_from_before_a_restart_is_forgotten`, `detect::tests::agt_002_agents_are_found_behind_interpreters_and_in_commands` | pass |
+| REQ-AGT-001 (a state reported before the process is noticed) | femux-plugin-agents `detect::tests::agt_001_a_state_reported_before_the_process_is_noticed_stands` | pass |
+| REQ-AGT-003, REQ-AGT-004 (menus with a footer, closing questions, an answered hook question) | femux-plugin-agents `detect::tests::agt_003_only_an_open_question_is_a_question`, `detect::agt_004_output_after_an_answered_hook_question_is_working` | pass |
+| REQ-AGT-005 (current hook events, Codex hooks, `integration status`) | femux-cli `integration::tests::agt_005_states_derive_from_events`, `integration::tests::agt_005_old_hooks_are_outdated_and_replaced`, `cli::integration_install_hook_and_uninstall` | pass |
+| REQ-AGT-004, REQ-AGT-005 (omp: extension, resume, `blocked` until answered) | femux-plugin-agents `detect::agt_004_an_agent_that_reports_answers_stays_blocked_until_it_does`; femux-cli `cli::integration_install_hook_and_uninstall` | pass |
+| REQ-UI-013, REQ-UI-020 (pane headers, state borders, tab glyphs) | femux-client `ui_headers::ui_013_split_panes_say_which_agent_they_hold_and_its_state`; femux-test `scheme::layout_config_sets_the_scheme_and_gaps` | pass |
+| REQ-UI-044, REQ-UI-042 (the question in the row; y/n only where they answer) | femux-client `inbox::tests::ui_044_a_question_is_shown_with_what_it_is_about`, `ui_panel::ui_042_the_panel_shows_folds_focuses_and_resizes` | pass |
+| REQ-UI-050 (characters of disputed width) | femux-cli `paint::ui_050_no_character_leaves_others_behind`; femux-client `glyph::tests::*` | pass |
+| REQ-UI-053 (a light crosses the copied selection) | femux-client `ui_mouse::ui_053_a_light_crosses_the_selection_when_it_is_copied` | pass |
+| REQ-UI-032 (agents waiting in other sessions) | femux-client `ui_inbox::ui_032_agents_waiting_in_other_sessions_are_counted`; femux-plugin-infobar `tests::agents_and_notifications_render_from_the_context` | pass |
+| REQ-CLI-004 | femux-plugin `address_tests::cli_004_addresses_name_a_pane_by_session_tab_and_number` | pass |
+| REQ-CLI-005 | femux-cli `cli::cli_005_send_and_wait_drive_a_pane_by_its_address` | pass |
+| REQ-PLUG-004 (`git tab` starts a command) | femux-cli `plugins08::git_worktree_tabs_open_list_and_go`; femux-plugin `address_tests::shell_line_quotes_only_what_a_shell_would_split` | pass |
+| REQ-AGT-006 | femux-cli `agents::agt_006_agents_cut_off_by_a_restart_are_resumed`; femux-plugin-agents `resume_tests::agt_006_only_an_id_reaches_the_shell` | pass |

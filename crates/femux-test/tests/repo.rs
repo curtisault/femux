@@ -46,6 +46,20 @@ const UI_LIBS: &[&str] = &[
     "cursive",
 ];
 
+/// Every file under `dir`, folders included.
+fn rust_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(rust_files(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
 #[test]
 fn arch_001_daemon_has_no_ui_dependencies() {
     let d = deps("crates/femux-daemon/Cargo.toml");
@@ -54,10 +68,10 @@ fn arch_001_daemon_has_no_ui_dependencies() {
         assert!(!d.iter().any(|x| x == lib), "femux-daemon depends on {lib}");
     }
     // Code only: the docs say what the daemon does not contain.
-    let src: String = std::fs::read_dir(root().join("crates/femux-daemon/src"))
-        .unwrap()
-        .flat_map(|e| {
-            std::fs::read_to_string(e.unwrap().path())
+    let src: String = rust_files(&root().join("crates/femux-daemon/src"))
+        .iter()
+        .flat_map(|p| {
+            std::fs::read_to_string(p)
                 .unwrap()
                 .lines()
                 .filter(|l| !l.trim_start().starts_with("//"))
@@ -258,11 +272,17 @@ fn build_002_rust_is_pinned() {
     assert!(mise.contains("clippy"), "mise installs clippy (CI runs it)");
 }
 
-/// CI runs the `ci` task from mise.toml, which must hold clippy and the tests.
+/// CI runs the `ci` task from mise.toml, which must hold clippy and the tests: on Linux by itself,
+/// on macOS when started by hand.
 #[test]
-fn build_003_ci_runs_lint_and_tests_on_both_platforms() {
+fn build_003_ci_runs_lint_and_tests() {
     let ci = read(".github/workflows/ci.yml");
-    for needle in ["ubuntu-latest", "macos-latest", "run: mise run ci"] {
+    for needle in [
+        "ubuntu-latest",
+        "macos-latest",
+        "workflow_dispatch",
+        "run: mise run ci",
+    ] {
         assert!(ci.contains(needle), "ci.yml lacks {needle}");
     }
     let mise = read("mise.toml");

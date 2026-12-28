@@ -1,5 +1,6 @@
 //! `git` plugin (0.8): worktree tabs. `femux git tab <branch>` gives a branch its own git
 //! worktree in `<repo>/.worktrees/<branch>` and a tab there titled with the branch;
+//! With `-- <command>`, such as an agent, the command starts in it.
 //! `femux git tabs` lists them; `femux git rm <branch>` closes the tab and removes the
 //! worktree, refusing uncommitted changes unless `--force`. The info bar's `git` module
 //! lives in the infobar plugin.
@@ -194,10 +195,10 @@ impl CliPlugin for Cli {
         vec![
             CliCommand {
                 name: "git tab",
-                about: "Open a tab in a worktree of the branch (created when missing)",
+                about: "Open a tab in a worktree of the branch (created when missing), and run a command there",
                 args: vec![branch_arg()],
                 flags: vec![session_flag()],
-                ..Default::default()
+                trailing: Some("command"),
             },
             CliCommand {
                 name: "git tabs",
@@ -233,6 +234,18 @@ impl CliPlugin for Cli {
             "git tab" => {
                 let branch = &input.args[0];
                 let path = worktree_path(&ctx.root, branch);
+                // A tab already titled with the branch is the branch's tab.
+                let existing = tabs(core, &ctx.session)?
+                    .into_iter()
+                    .find(|(_, t)| t.as_deref() == Some(branch.as_str()));
+                if existing.is_some() && !input.trailing.is_empty() {
+                    // Its shell may be running something: typing there is not ours to do.
+                    return Err(format!(
+                        "{branch} already has a tab; type the command there, or send it with \
+                         femux pane send -p {}:{branch}",
+                        ctx.session
+                    ));
+                }
                 let known = worktrees(&ctx.root)?.into_iter().any(|(p, _)| p == path);
                 if !known {
                     exclude_worktrees(&ctx.root)?;
@@ -253,10 +266,7 @@ impl CliPlugin for Cli {
                         git(&ctx.root, &["worktree", "add", "-b", branch, &p])?;
                     }
                 }
-                // A tab already titled with the branch is the branch's tab.
-                let existing = tabs(core, &ctx.session)?
-                    .into_iter()
-                    .find(|(_, t)| t.as_deref() == Some(branch.as_str()));
+                let mut pane_id = None;
                 let tab_id = match existing {
                     Some((id, _)) => id,
                     None => match core
@@ -273,16 +283,29 @@ impl CliPlugin for Cli {
                         )
                         .map_err(|e| e.message)?
                     {
-                        Response::TabCreate(t) => t.tab_id,
+                        Response::TabCreate(t) => {
+                            pane_id = Some(t.pane_id);
+                            t.tab_id
+                        }
                         other => return Err(format!("unexpected answer {other:?}")),
                     },
                 };
+                if let Some(pane) = &pane_id
+                    && !input.trailing.is_empty()
+                {
+                    // Typed at the shell, so the tab stays when the command ends.
+                    femux_plugin::shell_ready(core, pane);
+                    let line = femux_plugin::shell_line(&input.trailing);
+                    core.request(femux_plugin::type_into(pane, &line, true))
+                        .map_err(|e| e.message)?;
+                }
                 Ok(CliOutput {
                     text: path.display().to_string(),
                     json: json!({
                         "branch": branch,
                         "worktree": path,
                         "tab_id": tab_id,
+                        "pane_id": pane_id,
                         "session": ctx.session,
                         "created": !known,
                     }),

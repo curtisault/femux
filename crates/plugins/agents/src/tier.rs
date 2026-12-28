@@ -73,6 +73,15 @@ impl Tracker {
         self.seen = (last_output, fg_pid);
     }
 
+    /// The process behind the current state is gone, or a new one started: any tier may speak
+    /// at once (0.12.0).
+    pub fn release(&mut self) {
+        if let Some(c) = &mut self.current {
+            c.at = 0;
+            c.seen = (u64::MAX, 0);
+        }
+    }
+
     /// Offers a state from `source`. Returns whether it changed what the pane shows.
     pub fn propose(&mut self, state: &str, source: Source, now: u64, hold_ms: u64) -> bool {
         let seen = self.seen;

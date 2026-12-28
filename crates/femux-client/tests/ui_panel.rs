@@ -118,15 +118,24 @@ async fn ui_042_the_panel_shows_folds_focuses_and_resizes() {
         .await;
     // The agents section reads the session directory, refreshed while the panel is open.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !rows(&d.app)
-        .iter()
-        .any(|r| matches!(&r.kind, RowKind::Agent { blocked: true, .. }))
+    while !rows(&d.app).iter().any(|r| {
+        matches!(
+            &r.kind,
+            RowKind::Agent {
+                blocked: true,
+                detail: true,
+                ..
+            }
+        )
+    }) || !d.screen().contains("[y]")
     {
         assert!(
             std::time::Instant::now() < deadline,
             "no agent row:\n{}",
             d.screen()
         );
+        // The rows' lines are fetched on the clock.
+        d.app.tick(std::time::Instant::now());
         pump(&mut d).await;
     }
     let screen = d.screen();
@@ -135,6 +144,8 @@ async fn ui_042_the_panel_shows_folds_focuses_and_resizes() {
         screen.contains("■ codex  1m0") && screen.contains("[y] [n]"),
         "{screen}"
     );
+    // Under it, the question.
+    assert!(screen.contains("Run it? (y/n)"), "{screen}");
 
     // prefix ctrl+b: the panel takes the keys and says so.
     d.press_all(&["ctrl+space", "ctrl+b"]).await;

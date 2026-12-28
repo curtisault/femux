@@ -180,11 +180,13 @@ section!(Input {
 
 section!(Ui {
     which_key_delay_ms: u64 = 400,
+    copy_animation: bool = true,
 });
 
 section!(Layout {
     scheme: Scheme = Scheme::Bsp,
     gaps: u16 = 0,
+    pane_headers: bool = true,
     borders: Borders = Borders::Single,
 });
 
@@ -231,6 +233,7 @@ section!(Agents {
     enabled: bool = true,
     blocked_after_ms: u64 = 1500,
     hold_ms: u64 = 5000,
+    commands: Vec<String> = Vec::new(),
 });
 
 section!(Debug {

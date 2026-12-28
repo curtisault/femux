@@ -7,7 +7,7 @@ from the `femux` CLI. Agent tracking and the other extras are built-in plugins o
 
 ## Status
 
-femux is pre-1.0 and at version 0.11: a client and CLI meant for daily use, locally and over SSH,
+femux is pre-1.0 and at version 0.12: a client and CLI meant for daily use, locally and over SSH,
 with sessions that can survive a daemon restart and tracking of the coding agents running in them.
 
 Working now: tabs, BSP splits with preselection, master and scroll layouts, floating panes, zoom,
@@ -21,7 +21,8 @@ to a remote femux over SSH, and images: Kitty graphics and sixel from programs s
 `kitten icat` and `mpv --vo=kitty`, drawn when your terminal speaks the Kitty graphics
 protocol (`femux graphics list` shows what each pane holds), git worktree tabs (`femux git tab
 <branch>`), typing into every pane of a tab at once (`prefix B`) and asciinema recording of a
-pane (`prefix R`, `femux record`). Dragging with the mouse selects text and copies it on release,
+pane (`prefix R`, `femux record`). Dragging with the mouse selects text and copies it on release
+(a light crosses the selection when it does; `copy_animation = false` under `[ui]` turns that off),
 and the cursor takes the shape a program asks for (neovim's insert-mode bar).
 `[clipboard] read_allow` lets named programs read the clipboard back, and
 `[terminal] passthrough = true` passes DCS sequences through to your terminal. The order
@@ -37,7 +38,8 @@ mise exec -- cargo build --release
 ```
 
 The first build downloads the pinned Ghostty source and takes a few minutes. The binary is
-`target/release/femux`; `mise run install` builds it and copies it to `~/.local/bin`.
+`target/release/femux`; `mise run install` builds it, copies it to `~/.local/bin`
+and then runs `cargo clean`.
 [CONTRIBUTING.md](CONTRIBUTING.md) covers the other tasks and building without mise.
 
 ## Quick start
@@ -85,7 +87,7 @@ femux tracks coding agents per pane as `working`, `blocked`, `done`, `error`, `e
 `idle`. Agent hooks are the most reliable source, so install them for the agents you use:
 
 ```sh
-femux integration install claude-code    # or codex, opencode, cursor
+femux integration install claude-code    # or codex, opencode, cursor, omp
 ```
 
 Without hooks, femux falls back to OSC progress reports, then to the process state on Linux,
@@ -93,12 +95,30 @@ then to output heuristics. `ctrl+space i` opens the inbox of blocked, failed and
 agents across sessions; `y` or `n` answers the selected one. From scripts:
 
 ```sh
-femux agent list             # each agent's pane id and state
-PANE=$(femux --json agent list | jq -r '.agents[0].pane_id')
-femux agent wait "$PANE" --until done --timeout 600
-femux agent prompt "$PANE" "run the tests" --wait
-femux agent explain "$PANE"  # why femux thinks the agent is in that state
+femux agent list             # each agent's pane and state
+femux agent wait api:2.1 --until done --timeout 600
+femux agent prompt api:2.1 "run the tests" --wait
+femux agent explain api:2.1  # why femux thinks the agent is in that state
 ```
+
+`api:2.1` is the first pane of session `api`'s second tab; a tab's title works in place of its
+number. Any other program can be driven the same way:
+
+```sh
+femux pane send -p api:1.1 "cargo test"                       # type it and press Enter
+femux pane wait -p api:1.1 --for "test result" --timeout 600  # or --quiet 5, or --exit
+femux pane send -p api:1.1 --key ctrl+c
+```
+
+An agent can work on a branch of its own: this makes the branch, a git worktree for it and a tab
+there, and starts the agent in it.
+
+```sh
+femux git tab fix-login -- claude "fix the login redirect"
+```
+
+With `[restore] enabled = true`, sessions come back after the daemon or the machine restarts,
+and `femux agent resume --all` continues the conversations that were cut off. It needs the hooks.
 
 `[notify]` in the config plays a sound, shows a desktop notification or calls a webhook
 when an agent finishes, blocks or fails. `femux notify test` tries the actions out.

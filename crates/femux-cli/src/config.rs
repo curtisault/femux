@@ -12,7 +12,9 @@ pub fn client(c: &Config) -> ClientConfig {
         prefix: c.input.prefix.clone(),
         prefixless_nav: c.input.prefixless_nav,
         mouse: c.input.mouse,
+        copy_animation: c.ui.copy_animation,
         which_key_delay: Duration::from_millis(c.ui.which_key_delay_ms),
+        pane_headers: c.layout.pane_headers,
         borders: match c.layout.borders {
             femux_config::Borders::Single => Borders::Single,
             femux_config::Borders::Heavy => Borders::Heavy,

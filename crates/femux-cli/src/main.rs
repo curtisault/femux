@@ -4,11 +4,13 @@
 //! default to that pane (REQ-CLI-002). Completions come from the CLI definition
 //! (REQ-CLI-003). Plugins add subcommands (REQ-PLUG-002).
 
+mod commands;
 mod config;
 mod conn;
 mod debug;
 mod integration;
 mod layouts;
+mod pane_io;
 mod plugins;
 
 use std::io;
@@ -89,7 +91,7 @@ enum Cmd {
     /// Tabs: new, close, rename, select.
     #[command(subcommand)]
     Tab(TabCmd),
-    /// Panes: split, close, focus, resize, info, set, cat, signal, respawn.
+    /// Panes: split, close, focus, resize, info, set, cat, send, wait, signal, respawn.
     #[command(subcommand)]
     Pane(PaneCmd),
     /// Layout templates: save, load, list, export.
@@ -119,7 +121,7 @@ enum Cmd {
 /// Which pane a command acts on: `--pane`, else `$FEMUX_PANE` (REQ-CLI-002).
 #[derive(Args, Clone)]
 struct PaneSel {
-    /// Pane id (defaults to $FEMUX_PANE).
+    /// The pane: its id, or session:tab.pane such as api:2.1 (defaults to $FEMUX_PANE).
     #[arg(long, short = 'p')]
     pane: Option<String>,
 }
@@ -178,7 +180,7 @@ enum PaneCmd {
         #[command(flatten)]
         sel: PaneSel,
     },
-    /// Focus a pane by id, or the neighbor in a direction (h, j, k, l).
+    /// Focus a pane by id or address, or the neighbor in a direction (h, j, k, l).
     Focus {
         target: String,
         #[command(flatten)]
@@ -210,6 +212,39 @@ enum PaneCmd {
     Cat {
         #[arg(long, default_value = "50")]
         lines: u32,
+        #[command(flatten)]
+        sel: PaneSel,
+    },
+    /// Type text and Enter into the pane, or press keys.
+    Send {
+        /// What to type; several words are joined with spaces.
+        #[arg(required_unless_present = "key")]
+        text: Vec<String>,
+        /// Press this key after the text, as in the config: ctrl+c, escape, up (repeatable).
+        /// No Enter is added.
+        #[arg(long, short = 'k')]
+        key: Vec<String>,
+        /// Leave the text on the command line without pressing Enter.
+        #[arg(long)]
+        no_enter: bool,
+        #[command(flatten)]
+        sel: PaneSel,
+    },
+    /// Wait for text on the pane's screen, for silence, or for its process to end.
+    #[command(group = clap::ArgGroup::new("what").required(true))]
+    Wait {
+        /// Until a line on the screen, or one printed from now on, matches this regex.
+        #[arg(long = "for", value_name = "REGEX", group = "what")]
+        until: Option<String>,
+        /// Until it has printed nothing for this many seconds.
+        #[arg(long, value_name = "SECONDS", group = "what", value_parser = seconds)]
+        quiet: Option<Duration>,
+        /// Until its process ends; prints the exit code.
+        #[arg(long, group = "what")]
+        exit: bool,
+        /// Give up after this many seconds (exit 1).
+        #[arg(long, value_name = "SECONDS", value_parser = seconds)]
+        timeout: Option<Duration>,
         #[command(flatten)]
         sel: PaneSel,
     },
@@ -270,10 +305,12 @@ enum ConfigCmd {
 
 #[derive(Subcommand)]
 enum IntegrationCmd {
-    /// Write the agent's hook config: claude-code, codex, opencode or cursor.
+    /// Write the agent's hook config: claude-code, codex, opencode, cursor or omp.
     Install { agent: String },
     /// Remove what install wrote.
     Uninstall { agent: String },
+    /// Show which agents have femux's hooks, and which need installing again.
+    Status,
     /// Called by the agent's hooks; sets agent.state on $FEMUX_PANE.
     #[command(hide = true)]
     Hook {
@@ -427,6 +464,7 @@ fn run_daemon(server: &str, socket: PathBuf, cfg: &Config, plugins: Vec<Plugin>)
     dcfg.passthrough = cfg.terminal.passthrough;
     dcfg.config_path = Some(femux_config::config_path());
     dcfg.gaps = cfg.layout.gaps;
+    dcfg.top_row = cfg.layout.pane_headers;
     dcfg.scheme = femux_daemon::scheme(cfg.layout.scheme);
     dcfg.log_level = cfg.debug.level;
     dcfg.metrics_interval = Duration::from_millis(cfg.debug.metrics_interval_ms);
@@ -462,10 +500,14 @@ fn err<T>(e: femux_proto::ErrorBody) -> Result<T, String> {
     Err(format!("{}: {}", e.code.as_str(), e.message))
 }
 
-fn pane_of(conn: &Conn, sel: &Option<String>) -> Result<String, String> {
-    sel.clone()
-        .or_else(|| conn.env_pane())
-        .ok_or_else(|| "no pane: run inside femux or pass --pane".to_owned())
+/// The pane `--pane` names (REQ-CLI-004), else the one the command runs in.
+fn pane_of(conn: &mut Conn, sel: &Option<String>) -> Result<String, String> {
+    match sel {
+        Some(p) => femux_plugin::resolve_pane(conn, p),
+        None => conn
+            .env_pane()
+            .ok_or_else(|| "no pane: run inside femux or pass --pane".to_owned()),
+    }
 }
 
 /// The session a command means: `--session`, the current pane's, or the only one.
@@ -535,6 +577,15 @@ fn direction(s: &str) -> Result<m::Direction, String> {
         "l" | "right" => m::Direction::L,
         _ => return Err(format!("direction {s:?} is not h, j, k or l")),
     })
+}
+
+/// `2`, `0.5` or `2s`.
+fn seconds(s: &str) -> Result<Duration, String> {
+    s.trim_end_matches('s')
+        .parse()
+        .ok()
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+        .ok_or_else(|| "not a number of seconds".to_owned())
 }
 
 fn joined(cmd: &[String]) -> Option<String> {
@@ -655,360 +706,18 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                 .or_else(err)?;
             ok("", json!({"name": name}))
         }
-        Some(Cmd::Tab(t)) => {
-            let mut c = connect(socket)?;
-            match t {
-                TabCmd::New {
-                    session,
-                    cwd,
-                    title,
-                    index,
-                    cmd,
-                } => {
-                    let s = session_of(&mut c, session)?;
-                    let r = c
-                        .call(m::TabCreate {
-                            session: s,
-                            cwd: cwd.clone(),
-                            cmd: joined(cmd),
-                            title: title.clone(),
-                            index: *index,
-                            restore: None,
-                        })
-                        .or_else(err)?;
-                    ok(
-                        r.tab_id.clone(),
-                        json!({"tab_id": r.tab_id, "pane_id": r.pane_id}),
-                    )
-                }
-                TabCmd::Close { tab } => {
-                    let id = tab_of(&mut c, tab, &None)?;
-                    c.call(m::TabClose { tab_id: id.clone() }).or_else(err)?;
-                    ok("", json!({"tab_id": id}))
-                }
-                TabCmd::Rename { title, tab } => {
-                    let id = tab_of(&mut c, tab, &None)?;
-                    c.call(m::TabRename {
-                        tab_id: id.clone(),
-                        title: title.clone(),
-                    })
-                    .or_else(err)?;
-                    ok("", json!({"tab_id": id, "title": title}))
-                }
-                TabCmd::Select { tab, session } => {
-                    let id = tab_of(&mut c, &Some(tab.clone()), session)?;
-                    c.call(m::TabSelect {
-                        view_id: None,
-                        tab_id: id.clone(),
-                    })
-                    .or_else(err)?;
-                    ok("", json!({"tab_id": id}))
-                }
-            }
-        }
-        Some(Cmd::Pane(p)) => {
-            let mut c = connect(socket)?;
-            match p {
-                PaneCmd::Split {
-                    sel,
-                    dir,
-                    cwd,
-                    preselect,
-                    cmd,
-                } => {
-                    let pane = pane_of(&c, &sel.pane)?;
-                    let dir = match dir.as_str() {
-                        "h" => m::SplitDir::H,
-                        "v" => m::SplitDir::V,
-                        d => return Err(format!("dir {d:?} is not h or v")),
-                    };
-                    let preselect = preselect.as_deref().map(direction).transpose()?;
-                    let r = c
-                        .call(m::LayoutSplit {
-                            pane_id: pane,
-                            dir,
-                            ratio: None,
-                            cwd: cwd.clone(),
-                            cmd: joined(cmd),
-                            preselect,
-                        })
-                        .or_else(err)?;
-                    ok(r.pane_id.clone(), json!({"pane_id": r.pane_id}))
-                }
-                PaneCmd::Close { sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
-                    c.call(m::LayoutClose {
-                        pane_id: pane.clone(),
-                    })
-                    .or_else(err)?;
-                    ok("", json!({"pane_id": pane}))
-                }
-                PaneCmd::Focus { target, sel } => {
-                    let (pane_id, dir) = if is_ulid(target) {
-                        (target.clone(), None)
-                    } else {
-                        (pane_of(&c, &sel.pane)?, Some(direction(target)?))
-                    };
-                    let r = c
-                        .call(m::LayoutFocus {
-                            view_id: None,
-                            pane_id: Some(pane_id),
-                            dir,
-                        })
-                        .or_else(err)?;
-                    ok(r.pane_id.clone(), json!({"pane_id": r.pane_id}))
-                }
-                PaneCmd::Resize { dir, delta, sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
-                    c.call(m::LayoutResize {
-                        pane_id: pane.clone(),
-                        dir: direction(dir)?,
-                        delta_cells: *delta,
-                    })
-                    .or_else(err)?;
-                    ok("", json!({"pane_id": pane}))
-                }
-                PaneCmd::Info { sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
-                    let i = c.call(m::PaneInfo { pane_id: pane }).or_else(err)?;
-                    let mut text = format!(
-                        "id: {}\ntab: {}\nsession: {}\npid: {}\ncwd: {}\nfg: {} ({})\ntitle: {}",
-                        i.id, i.tab, i.session, i.pid, i.cwd, i.fg_cmd, i.fg_pid, i.title
-                    );
-                    if let Some(cmd) = &i.cmd {
-                        text.push_str(&format!("\ncmd: {cmd}"));
-                    }
-                    for (k, v) in &i.meta {
-                        text.push_str(&format!("\n{k}={v}"));
-                    }
-                    ok(text, info_json(&i))
-                }
-                PaneCmd::Set { kv, unset, sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
-                    let mut set = std::collections::BTreeMap::new();
-                    for pair in kv {
-                        let (k, v) = pair
-                            .split_once('=')
-                            .ok_or_else(|| format!("{pair:?} is not key=value"))?;
-                        set.insert(k.to_owned(), v.to_owned());
-                    }
-                    c.call(m::PaneSetMeta {
-                        pane_id: pane.clone(),
-                        set: Some(set.clone()),
-                        unset: Some(unset.clone()),
-                    })
-                    .or_else(err)?;
-                    ok("", json!({"pane_id": pane, "set": set, "unset": unset}))
-                }
-                PaneCmd::Cat { lines, sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
-                    let n = (*lines).max(1);
-                    let r = c
-                        .call(m::ScrollbackRead {
-                            pane_id: pane,
-                            from_line: -(n as i64),
-                            count: n + 500,
-                        })
-                        .or_else(err)?;
-                    let mut out: Vec<String> = r
-                        .lines
-                        .iter()
-                        .map(|l| {
-                            l.iter()
-                                .map(|c| if c.ch.is_empty() { " " } else { c.ch.as_str() })
-                                .collect::<String>()
-                                .trim_end()
-                                .to_owned()
-                        })
-                        .collect();
-                    while out.last().is_some_and(String::is_empty) {
-                        out.pop();
-                    }
-                    let keep = out.len().saturating_sub(n as usize);
-                    let out = out.split_off(keep);
-                    ok(out.join("\n"), json!({"lines": out}))
-                }
-                PaneCmd::Signal { sig, sel } => {
-                    let pane = pane_of(&c, &sel.pane)?;
-                    let sig = match sig.to_ascii_uppercase().as_str() {
-                        "SIGINT" | "INT" => m::Signal::Sigint,
-                        "SIGTERM" | "TERM" => m::Signal::Sigterm,
-                        "SIGKILL" | "KILL" => m::Signal::Sigkill,
-                        "SIGHUP" | "HUP" => m::Signal::Sighup,
-                        "SIGWINCH" | "WINCH" => m::Signal::Sigwinch,
-                        s => return Err(format!("unknown signal {s:?}")),
-                    };
-                    c.call(m::PaneSignal {
-                        pane_id: pane.clone(),
-                        sig,
-                    })
-                    .or_else(err)?;
-                    ok("", json!({"pane_id": pane}))
-                }
-                PaneCmd::Respawn { sel, cmd } => {
-                    let pane = pane_of(&c, &sel.pane)?;
-                    c.call(m::PaneRespawn {
-                        pane_id: pane.clone(),
-                        cmd: joined(cmd),
-                    })
-                    .or_else(err)?;
-                    ok("", json!({"pane_id": pane}))
-                }
-            }
-        }
-        Some(Cmd::Layout(l)) => match l {
-            LayoutCmd::Save { name, tab } => {
-                let mut c = connect(socket)?;
-                let id = tab_of(&mut c, tab, &None)?;
-                let p = layouts::save(&mut c, name, &id)?;
-                ok(p.display().to_string(), json!({"name": name, "path": p}))
-            }
-            LayoutCmd::Load { name, session } => {
-                let mut c = connect(socket)?;
-                let s = session_of(&mut c, session)?;
-                let template = layouts::read(name)?;
-                let tab = layouts::load(&mut c, &s, &template)?;
-                ok(tab.clone(), json!({"name": name, "tab_id": tab}))
-            }
-            LayoutCmd::List => {
-                let names = layouts::list();
-                ok(names.join("\n"), json!({"layouts": names}))
-            }
-            LayoutCmd::Export { name, tab } => {
-                let v = match name {
-                    Some(n) => layouts::read(n)?,
-                    None => {
-                        let mut c = connect(socket)?;
-                        let id = tab_of(&mut c, tab, &None)?;
-                        layouts::snapshot(&mut c, &id)?
-                    }
-                };
-                ok(serde_json::to_string_pretty(&v).unwrap(), v)
-            }
-        },
-        Some(Cmd::Keys(k)) => {
-            let mut b = femux_client::bindings::Bindings::from_config(&config::client(cfg));
-            for p in all_plugins.iter().filter_map(|p| p.client.as_ref()) {
-                b.add_plugin(&p.bindings());
-            }
-            match k {
-                KeysCmd::List => {
-                    let list = b.list();
-                    let text = list
-                        .iter()
-                        .map(|(t, k, a, d)| format!("{t:<7}{k:<14}{a:<24}{d}"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let json = list
-                        .iter()
-                        .map(|(t, k, a, d)| json!({"table": t, "key": k, "action": a, "description": d}))
-                        .collect::<Vec<_>>();
-                    ok(text, json!({"bindings": json}))
-                }
-                KeysCmd::Explain { key } => {
-                    let found = b.explain(key);
-                    if found.is_empty() {
-                        return Err(format!("{key} is not bound"));
-                    }
-                    let text = found
-                        .iter()
-                        .map(|(t, a, d)| format!("{t}: {a} ({d})"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let json = found
-                        .iter()
-                        .map(|(t, a, d)| json!({"table": t, "action": a, "description": d}))
-                        .collect::<Vec<_>>();
-                    ok(text, json!({"key": key, "bindings": json}))
-                }
-            }
-        }
-        Some(Cmd::Integration(i)) => match i {
-            IntegrationCmd::Install { agent } => {
-                let p = integration::install(agent)?;
-                ok(
-                    format!("wrote {}", p.display()),
-                    json!({"agent": agent, "path": p}),
-                )
-            }
-            IntegrationCmd::Uninstall { agent } => {
-                let p = integration::uninstall(agent)?;
-                ok(
-                    format!("cleaned {}", p.display()),
-                    json!({"agent": agent, "path": p}),
-                )
-            }
-            IntegrationCmd::Hook { agent, event } => {
-                // Only a hook without an argument (Claude Code) delivers its event on stdin;
-                // Codex passes JSON as the argument with stdin left open.
-                let mut stdin = String::new();
-                if event.is_none() {
-                    let _ = io::Read::read_to_string(&mut io::stdin(), &mut stdin);
-                }
-                let Some(state) = integration::state_for(agent, event.as_deref(), &stdin) else {
-                    return ok("", json!({"ignored": true}));
-                };
-                let mut c = connect(socket)?;
-                let pane = pane_of(&c, &None)?;
-                let since = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let set = [
-                    ("agent.state", state.to_owned()),
-                    ("agent.source", "hook".to_owned()),
-                    ("agent.name", agent.clone()),
-                    ("agent.since", since.to_string()),
-                ]
-                .into_iter()
-                .map(|(k, v)| (k.to_owned(), v))
-                .collect();
-                c.call(m::PaneSetMeta {
-                    pane_id: pane.clone(),
-                    set: Some(set),
-                    unset: None,
-                })
-                .or_else(err)?;
-                ok("", json!({"pane_id": pane, "state": state}))
-            }
-        },
+        Some(Cmd::Tab(t)) => commands::tab(t, socket),
+        Some(Cmd::Pane(p)) => commands::pane(p, socket),
+        Some(Cmd::Layout(l)) => commands::layout(l, socket),
+        Some(Cmd::Keys(k)) => commands::keys(k, cfg, all_plugins),
+        Some(Cmd::Integration(i)) => commands::integration(i, socket),
         Some(Cmd::Reload) => {
             // Checked here first, so the error names the file even without a daemon.
             Config::load(&femux_config::config_path())?;
             connect(socket)?.call(m::ServerReload {}).or_else(err)?;
             ok("reloaded", json!({"reloaded": true}))
         }
-        Some(Cmd::Config(c)) => match c {
-            ConfigCmd::Check => config_check(),
-            ConfigCmd::Edit => {
-                let path = femux_config::config_path();
-                if !path.exists() {
-                    if let Some(d) = path.parent() {
-                        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-                    }
-                    std::fs::write(&path, EXAMPLE_CONFIG)
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
-                }
-                let editor = std::env::var("VISUAL")
-                    .or_else(|_| std::env::var("EDITOR"))
-                    .unwrap_or_else(|_| "vi".into());
-                let status = Proc::new("sh")
-                    .arg("-c")
-                    .arg(format!("{editor} \"$1\""))
-                    .arg("sh")
-                    .arg(&path)
-                    .status()
-                    .map_err(|e| format!("{editor}: {e}"))?;
-                if !status.success() {
-                    return Err(format!("{editor} exited with {status}"));
-                }
-                Config::load(&path)?;
-                ok(
-                    format!("{} is valid", path.display()),
-                    json!({"path": path, "ok": true}),
-                )
-            }
-        },
+        Some(Cmd::Config(c)) => commands::config(c),
         Some(Cmd::Debug(d)) => run_debug(d, cli.json, socket, &server),
         Some(Cmd::Completions { shell }) => {
             let mut cmd = cmd.clone();

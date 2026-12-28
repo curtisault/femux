@@ -66,6 +66,33 @@ fn git_worktree_tabs_open_list_and_go() {
         (again["created"].as_bool(), again["tab_id"].as_str()),
         (Some(false), Some(tab_id.as_str()))
     );
+    // With a command: it starts in the worktree's shell, its arguments intact. A branch whose
+    // tab is open already is left alone.
+    let v = tab(&[
+        "tab",
+        "fix",
+        "--",
+        "printf",
+        "<%s>\\n",
+        "it's a $HOME",
+        "$PWD",
+    ]);
+    let p = v["pane_id"].as_str().unwrap();
+    let hit = env.json(&["pane", "wait", "-p", p, "--for", "^<it", "--timeout", "10"]);
+    assert_eq!(hit["line"], "<it's a $HOME>", "{hit}");
+    let info = env.json(&["pane", "info", "-p", "s:fix"]);
+    assert!(
+        info["cwd"].as_str().unwrap().ends_with(".worktrees/fix"),
+        "{info}"
+    );
+    let again = tab(&["tab", "fix", "--", "true"]);
+    assert!(
+        again["error"]
+            .as_str()
+            .unwrap()
+            .contains("already has a tab")
+    );
+    tab(&["rm", "fix"]);
     // .worktrees stays out of git status.
     let st = Command::new("git")
         .arg("-C")

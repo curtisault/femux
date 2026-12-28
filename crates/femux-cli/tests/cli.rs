@@ -65,6 +65,8 @@ const LEAVES: &[&[&str]] = &[
     &["pane", "info"],
     &["pane", "set"],
     &["pane", "cat"],
+    &["pane", "send"],
+    &["pane", "wait"],
     &["pane", "signal"],
     &["pane", "respawn"],
     &["layout", "save"],
@@ -75,6 +77,7 @@ const LEAVES: &[&[&str]] = &[
     &["keys", "explain"],
     &["integration", "install"],
     &["integration", "uninstall"],
+    &["integration", "status"],
     &["completions"],
     &["config", "check"],
     &["config", "edit"],
@@ -86,6 +89,7 @@ const LEAVES: &[&[&str]] = &[
     &["agent", "wait"],
     &["agent", "prompt"],
     &["agent", "explain"],
+    &["agent", "resume"],
     &["notify", "test"],
     &["hosts", "add"],
     &["hosts", "list"],
@@ -393,8 +397,24 @@ fn integration_install_hook_and_uninstall() {
             .unwrap()
             .contains("notify = [\"femux\"")
     );
+    assert!(
+        std::fs::read_to_string(home.join(".codex/hooks.json"))
+            .unwrap()
+            .contains("PermissionRequest")
+    );
+    let status = env.run(&["integration", "status"]);
+    assert!(status.contains("codex        installed"), "{status}");
+    assert!(status.contains("cursor       not installed"), "{status}");
     env.run(&["integration", "install", "opencode"]);
-    assert!(home.join("config/opencode/plugin/femux.js").exists());
+    assert!(home.join("config/opencode/plugins/femux.js").exists());
+    env.run(&["integration", "install", "omp"]);
+    let omp = home.join(".omp/agent/extensions/femux.ts");
+    let text = std::fs::read_to_string(&omp).unwrap();
+    assert!(text.contains("tool_approval_requested"), "{text}");
+    let status = env.run(&["integration", "status"]);
+    assert!(status.contains("omp          installed"), "{status}");
+    env.run(&["integration", "uninstall", "omp"]);
+    assert!(!omp.exists());
     env.run(&["integration", "install", "cursor"]);
     assert!(
         std::fs::read_to_string(home.join(".cursor/hooks.json"))
@@ -415,13 +435,21 @@ fn integration_install_hook_and_uninstall() {
         .stdin
         .take()
         .unwrap()
-        .write_all(br#"{"hook_event_name":"Notification"}"#)
+        .write_all(br#"{"hook_event_name":"PermissionRequest","session_id":"abc-1"}"#)
         .unwrap();
     assert!(child.wait().unwrap().success());
     let info = env.json(&["pane", "info", "--pane", &pane]);
     assert_eq!(info["meta"]["agent.state"], "blocked");
     assert_eq!(info["meta"]["agent.source"], "hook");
     assert_eq!(info["meta"]["agent.name"], "claude-code");
+    assert_eq!(info["meta"]["agent.session"], "claude-code:abc-1");
+    // Outside femux a hook does nothing and succeeds: the agent must not notice.
+    let out = env
+        .cmd(&["integration", "hook", "cursor", "done"])
+        .env_remove("FEMUX_PANE")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
     let out = env
         .cmd(&["integration", "hook", "cursor", "done"])
         .env("FEMUX_PANE", &pane)
@@ -463,7 +491,7 @@ fn integration_install_hook_and_uninstall() {
             .contains("femux")
     );
     env.run(&["integration", "uninstall", "opencode"]);
-    assert!(!home.join("config/opencode/plugin/femux.js").exists());
+    assert!(!home.join("config/opencode/plugins/femux.js").exists());
 }
 
 #[test]
@@ -671,4 +699,113 @@ fn cfg_001_002_launch_from_a_file_and_from_flags() {
     let e = env.json(&["launch", "bad", "--detach"]);
     let e = e["error"].as_str().unwrap();
     assert!(e.contains("bad.toml") && e.contains("line 2"), "{e}");
+}
+
+/// REQ-CLI-004, REQ-CLI-005: a script drives a pane by its address, with no pane id and no
+/// sleeps.
+#[test]
+fn cli_005_send_and_wait_drive_a_pane_by_its_address() {
+    let env = Env::new();
+    daemon(&env);
+    let at = "s:1.1";
+    env.run(&["pane", "wait", "-p", at, "--for", r"\$", "--timeout", "10"]);
+    env.run(&["pane", "send", "-p", at, "echo", "sum-$((20+22))"]);
+    let hit = env.json(&[
+        "pane",
+        "wait",
+        "-p",
+        at,
+        "--for",
+        "sum-4[0-9]",
+        "--timeout",
+        "10",
+    ]);
+    assert_eq!(hit["line"], "sum-42", "{hit}");
+    // Output that scrolled away between two looks still counts.
+    env.run(&[
+        "pane",
+        "send",
+        "-p",
+        at,
+        "sleep 0.5; echo early-$((1+1)); seq 1 300",
+    ]);
+    let hit = env.json(&[
+        "pane",
+        "wait",
+        "-p",
+        at,
+        "--for",
+        "early-2",
+        "--timeout",
+        "10",
+    ]);
+    assert_eq!(hit["line"], "early-2", "{hit}");
+    env.run(&[
+        "pane",
+        "wait",
+        "-p",
+        at,
+        "--quiet",
+        "0.3",
+        "--timeout",
+        "10",
+    ]);
+    // --no-enter leaves the text; the keys then edit it.
+    env.run(&["pane", "send", "-p", at, "--no-enter", "echo never"]);
+    env.run(&["pane", "send", "-p", at, "-k", "ctrl+u"]);
+    env.run(&["pane", "send", "-p", at, "echo", "clean-$((3+4))"]);
+    env.run(&[
+        "pane",
+        "wait",
+        "-p",
+        at,
+        "--for",
+        "^clean-7",
+        "--timeout",
+        "10",
+    ]);
+    // What cannot work says why.
+    let late = env.json(&[
+        "pane",
+        "wait",
+        "-p",
+        at,
+        "--for",
+        "nope",
+        "--timeout",
+        "0.2",
+    ]);
+    assert_eq!(late["error"], "timed out");
+    for (args, says) in [
+        (
+            &["pane", "send", "-p", at, "-k", "ctrl+entr"][..],
+            "not a key",
+        ),
+        (&["pane", "info", "-p", "s:9.1"], "no tab"),
+        (&["pane", "info", "-p", "nope"], "not a pane"),
+        (&["pane", "wait", "-p", at, "--for", "("], "regex"),
+    ] {
+        let v = env.json(args);
+        assert!(v["error"].as_str().unwrap().contains(says), "{args:?}: {v}");
+    }
+    // The exit code of the pane's process.
+    let waiter = env
+        .cmd(&[
+            "--json",
+            "pane",
+            "wait",
+            "-p",
+            at,
+            "--exit",
+            "--timeout",
+            "10",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    env.run(&["pane", "send", "-p", at, "exit 3"]);
+    let out = waiter.wait_with_output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["exit"], 3, "{v}");
 }

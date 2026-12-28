@@ -36,6 +36,8 @@ pub struct PanelState {
     pub toggled: BTreeSet<String>,
     /// Agent pane -> its last non-blank line.
     pub lines: BTreeMap<String, String>,
+    /// The panes whose question `y` or `n` can answer.
+    pub asks: BTreeSet<String>,
     pub lines_fetched: Option<Instant>,
     /// The right edge is being dragged.
     pub dragging: bool,
@@ -66,6 +68,8 @@ pub enum RowKind {
         pane: String,
         blocked: bool,
         name: String,
+        /// The second row of a blocked agent: its question.
+        detail: bool,
     },
 }
 
@@ -283,7 +287,11 @@ fn workspace(app: &App, out: &mut Vec<Row>) {
                     marks.push(' ');
                     marks.push_str(&app.cfg.running_indicator);
                 }
-                if t.urgent {
+                let needs = app.model.tab_needs(t);
+                if let Some(state) = needs {
+                    marks.push(' ');
+                    marks.push_str(glyph(state).0);
+                } else if t.urgent {
                     marks.push_str(" !");
                 }
                 if t.zoomed {
@@ -291,7 +299,7 @@ fn workspace(app: &App, out: &mut Vec<Row>) {
                 }
                 let style = if t.id == app.model.current {
                     Style::Title
-                } else if t.urgent {
+                } else if t.urgent || needs.is_some() {
                     Style::Warn
                 } else {
                     Style::Text
@@ -395,26 +403,40 @@ fn agent_rows(app: &App, out: &mut Vec<Row>) {
                 Style::Muted,
             ),
         ];
-        if let Some(line) = app.panel.lines.get(&a.pane).filter(|l| !l.is_empty()) {
+        let blocked = a.state == "blocked";
+        let line = app.panel.lines.get(&a.pane).filter(|l| !l.is_empty());
+        if blocked {
+            // Whose question it is, then the question on its own row (0.12.0).
+            left.push(Span::new(format!("  {}", a.session), Style::Muted));
+        } else if let Some(line) = line {
             left.push(Span::text(format!("  {line}")));
         }
-        let blocked = a.state == "blocked";
+        let kind = |detail| RowKind::Agent {
+            session: a.session.clone(),
+            tab: a.tab.clone(),
+            pane: a.pane.clone(),
+            blocked,
+            name: a.name.clone(),
+            detail,
+        };
         out.push(Row {
-            kind: RowKind::Agent {
-                session: a.session,
-                tab: a.tab,
-                pane: a.pane,
-                blocked,
-                name: a.name,
-            },
+            kind: kind(false),
             depth: 1,
             left,
-            right: if blocked {
+            right: if blocked && app.panel.asks.contains(&a.pane) {
                 vec![Span::new("[y] [n]", Style::Warn)]
             } else {
                 Vec::new()
             },
         });
+        if let Some(line) = line.filter(|_| blocked) {
+            out.push(Row {
+                kind: kind(true),
+                depth: 2,
+                left: vec![Span::text(line.clone())],
+                right: Vec::new(),
+            });
+        }
     }
 }
 

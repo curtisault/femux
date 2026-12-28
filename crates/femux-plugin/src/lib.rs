@@ -96,6 +96,8 @@ pub struct BarCtx {
     pub tabs: Vec<TabItem>,
     /// `agent.state` value -> number of panes of the session in it.
     pub agents: std::collections::BTreeMap<String, usize>,
+    /// The same over the other sessions of the server (0.12.0).
+    pub agents_elsewhere: std::collections::BTreeMap<String, usize>,
     /// The focused pane's working directory.
     pub cwd: Option<String>,
     pub notifications: Vec<NoteItem>,
@@ -332,6 +334,198 @@ pub trait CliCore {
     fn next_event(&mut self, timeout: Option<Duration>) -> Option<Event>;
 }
 
+/// A pane as commands name it (REQ-CLI-004): `api:2.1` is the first pane of session `api`'s
+/// second tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneAddress {
+    pub session: String,
+    /// The tab's number, from 1.
+    pub tab: usize,
+    pub tab_title: String,
+    /// The pane's number in its tab, from 1: left to right and top to bottom as the splits
+    /// nest, then the floats.
+    pub number: usize,
+    /// The tab's focused pane.
+    pub focused: bool,
+    pub id: String,
+}
+
+impl std::fmt::Display for PaneAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}.{}", self.session, self.tab, self.number)
+    }
+}
+
+/// Every pane of the server, by session, tab and number.
+pub fn pane_addresses(core: &mut dyn CliCore) -> Result<Vec<PaneAddress>, String> {
+    fn leaves(n: &m::LayoutNode, out: &mut Vec<String>) {
+        match n {
+            m::LayoutNode::PaneNode(p) => out.push(p.id.clone()),
+            m::LayoutNode::SplitNode(s) => s.children.iter().for_each(|c| leaves(c, out)),
+        }
+    }
+    let sessions = match core.request(m::SessionList {}.into()) {
+        Ok(Response::SessionList(l)) => l.sessions,
+        Ok(other) => return Err(format!("unexpected answer {other:?}")),
+        Err(e) => return Err(e.message),
+    };
+    let mut out = Vec::new();
+    for s in sessions {
+        let name = s.name;
+        // A session killed in between is not there any more.
+        let Ok(Response::SessionTabs(t)) =
+            core.request(m::SessionTabs { name: name.clone() }.into())
+        else {
+            continue;
+        };
+        for (i, tab) in t.tabs.into_iter().enumerate() {
+            let mut ids = Vec::new();
+            leaves(&tab.tree, &mut ids);
+            ids.extend(tab.floats.into_iter().map(|f| f.id));
+            for (n, id) in ids.into_iter().enumerate() {
+                out.push(PaneAddress {
+                    session: name.clone(),
+                    tab: i + 1,
+                    tab_title: tab.title.clone(),
+                    number: n + 1,
+                    focused: id == tab.focus,
+                    id,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The pane `text` names: an id, or `session:tab.pane`. The tab is its number or its title;
+/// without `.pane` it is the tab's focused pane, without a session (`:2.1`) this pane's.
+pub fn resolve_pane(core: &mut dyn CliCore, text: &str) -> Result<String, String> {
+    if !text.contains(':') {
+        if text.len() == 26 && text.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Ok(text.to_owned());
+        }
+        return Err(format!(
+            "{text:?} is not a pane: give its id, or session:tab.pane such as api:2.1"
+        ));
+    }
+    let all = pane_addresses(core)?;
+    let here = core.pane();
+    find_pane(&all, here.as_deref(), text)
+}
+
+fn find_pane(all: &[PaneAddress], here: Option<&str>, text: &str) -> Result<String, String> {
+    let (session, rest) = if let Some(rest) = text.strip_prefix(':') {
+        let mine = all.iter().find(|a| Some(a.id.as_str()) == here);
+        let mine = mine.ok_or_else(|| format!("{text:?} names no session; try session{text}"))?;
+        (mine.session.as_str(), rest)
+    } else {
+        // A session's name may itself hold a colon: the longest that fits.
+        all.iter()
+            .filter_map(|a| {
+                let rest = text.strip_prefix(a.session.as_str())?.strip_prefix(':')?;
+                Some((a.session.as_str(), rest))
+            })
+            .max_by_key(|(s, _)| s.len())
+            .ok_or_else(|| {
+                let name = text.split(':').next().unwrap_or_default();
+                format!("no session {name:?}")
+            })?
+    };
+    let in_tab = |tab: &str| -> Result<Vec<&PaneAddress>, String> {
+        let of = |f: &dyn Fn(&PaneAddress) -> bool| -> Vec<&PaneAddress> {
+            all.iter()
+                .filter(|a| a.session == session && f(a))
+                .collect()
+        };
+        let by_number = of(&|a| tab.parse() == Ok(a.tab));
+        if !by_number.is_empty() {
+            return Ok(by_number);
+        }
+        let by_title = of(&|a| a.tab_title == tab);
+        if by_title.iter().any(|a| a.tab != by_title[0].tab) {
+            return Err(format!(
+                "several tabs of {session:?} are called {tab:?}; use the tab's number"
+            ));
+        }
+        Ok(by_title)
+    };
+    // The whole rest first: a title may hold a dot (`v1.2`).
+    let whole = in_tab(rest)?;
+    if let Some(a) = whole.iter().find(|a| a.focused).or(whole.first()) {
+        return Ok(a.id.clone());
+    }
+    let Some((tab, pane)) = rest.rsplit_once('.') else {
+        return Err(format!("session {session:?} has no tab {rest:?}"));
+    };
+    let panes = in_tab(tab)?;
+    if panes.is_empty() {
+        return Err(format!("session {session:?} has no tab {tab:?}"));
+    }
+    panes
+        .iter()
+        .find(|a| pane.parse() == Ok(a.number))
+        .map(|a| a.id.clone())
+        .ok_or_else(|| format!("tab {tab:?} of {session:?} has no pane {pane:?}"))
+}
+
+/// Types `text` into a pane as a paste (so a program that knows pastes takes several lines as
+/// one), then Enter if asked.
+pub fn type_into(pane: &str, text: &str, enter: bool) -> Request {
+    let mut events = Vec::new();
+    if !text.is_empty() {
+        events.push(m::InputEvent::Paste(m::Paste {
+            text: text.to_owned(),
+        }));
+    }
+    if enter {
+        events.push(m::InputEvent::KeyEvent(m::KeyEvent {
+            key: "enter".into(),
+            mods: vec![],
+            text: None,
+            event: m::KeyEventKind::Press,
+        }));
+    }
+    m::PaneInput {
+        pane_id: pane.to_owned(),
+        events,
+    }
+    .into()
+}
+
+/// Waits, at most 2 s, for a new pane's shell to print something: its prompt, most likely. A
+/// line typed earlier still arrives, but shows twice.
+pub fn shell_ready(core: &mut dyn CliCore, pane: &str) {
+    let ask = || m::PaneInfo {
+        pane_id: pane.to_owned(),
+    };
+    for _ in 0..40 {
+        match core.request(ask().into()) {
+            Ok(Response::PaneInfo(i)) if i.last_output == 0 => {}
+            _ => return,
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `args` as one command line a shell splits back into them.
+pub fn shell_line(args: &[String]) -> String {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./=:,@%+".contains(&b))
+    };
+    args.iter()
+        .map(|a| {
+            if plain(a) {
+                a.clone()
+            } else {
+                format!("'{}'", a.replace('\'', r"'\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub trait CliPlugin: Send {
     fn name(&self) -> &'static str;
     fn commands(&self) -> Vec<CliCommand>;
@@ -497,5 +691,61 @@ pub async fn run_daemon_plugin(
         for req in reqs {
             send(&mut wr, req, &mut next_id, &mut pending).await?;
         }
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    #[test]
+    fn shell_line_quotes_only_what_a_shell_would_split() {
+        let l = |a: &[&str]| shell_line(&a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(l(&["claude", "--model=x"]), "claude --model=x");
+        assert_eq!(
+            l(&["claude", "it's $HOME", ""]),
+            r"claude 'it'\''s $HOME' ''"
+        );
+    }
+
+    #[test]
+    fn cli_004_addresses_name_a_pane_by_session_tab_and_number() {
+        let a = |session: &str, tab, title: &str, number, focused, id: &str| PaneAddress {
+            session: session.into(),
+            tab,
+            tab_title: title.into(),
+            number,
+            focused,
+            id: id.into(),
+        };
+        let all = [
+            a("api", 1, "bash", 1, true, "A"),
+            a("api", 2, "v1.2", 1, false, "B"),
+            a("api", 2, "v1.2", 2, true, "C"),
+            a("api", 3, "bash", 1, true, "D"),
+            a("api:x", 1, "sh", 1, true, "E"),
+        ];
+        let f = |t: &str| find_pane(&all, Some("B"), t);
+        for (text, id) in [
+            ("api:2.1", "B"),
+            ("api:2.2", "C"),
+            ("api:2", "C"),
+            ("api:v1.2", "C"),
+            ("api:v1.2.1", "B"),
+            ("api:x:1.1", "E"),
+            (":3.1", "D"),
+        ] {
+            assert_eq!(f(text).as_deref(), Ok(id), "{text}");
+        }
+        for (text, says) in [
+            ("web:1", "no session \"web\""),
+            ("api:9", "no tab"),
+            ("api:2.3", "no pane"),
+            ("api:bash", "several tabs"),
+        ] {
+            assert!(f(text).unwrap_err().contains(says), "{text}: {:?}", f(text));
+        }
+        assert!(find_pane(&all, None, ":1.1").is_err());
+        assert_eq!(all[1].to_string(), "api:2.1");
     }
 }

@@ -160,7 +160,7 @@ fn agent_spans(agents: &BTreeMap<String, usize>) -> Spans {
     out
 }
 
-fn short_path(p: &str) -> String {
+pub(crate) fn short_path(p: &str) -> String {
     let home = femux_home();
     match p.strip_prefix(home.as_str()) {
         Some(rest) if !home.is_empty() => format!("~{rest}"),

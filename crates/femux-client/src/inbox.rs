@@ -2,7 +2,7 @@
 //! agent is `blocked`, `error` or `done`, with one-key jump and one-key answers. It reads the
 //! navigators' [`Directory`] and, for each listed pane, its last screen line.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use femux_plugin::{Span, Spans, Style};
 
@@ -18,6 +18,8 @@ pub struct InboxState {
     pub selected: usize,
     /// Pane id -> its last non-blank screen line (what the agent last said).
     pub lines: BTreeMap<String, String>,
+    /// The panes whose question `y` or `n` can answer.
+    pub asks: BTreeSet<String>,
 }
 
 /// One inbox row.
@@ -174,6 +176,47 @@ pub fn said_line(rows: &[String]) -> String {
         .unwrap_or_default()
 }
 
+/// The question on an agent's screen (0.12.0): for a menu, the rows above its first choice up
+/// to a rule or a frame, at most four (`Bash command · rm -rf target · Do you want to
+/// proceed?`); for a typed yes/no, its row. `None` when the screen asks neither.
+pub fn question(rows: &[String]) -> Option<String> {
+    answer_keys(rows, "n")?;
+    let frame = |r: &str| {
+        r.trim_matches(|c: char| c == '│' || c == '┃' || c.is_whitespace())
+            .to_owned()
+    };
+    let choice = |r: &str| {
+        let r = r.trim_start_matches(['❯', '›', '>', ' ']);
+        r.split_once(". ")
+            .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let last = |f: &dyn Fn(&str) -> bool| rows.iter().rposition(|r| f(r));
+    let Some(selected) = last(&|r| selected_choice(r).is_some()) else {
+        return last(&|r| asks_yes_no(r)).map(|i| frame(&rows[i]));
+    };
+    let mut out: Vec<String> = Vec::new();
+    for r in rows[..selected].iter().rev() {
+        let t = frame(r);
+        if out.is_empty() && (t.is_empty() || choice(&t)) {
+            continue;
+        }
+        if is_rule(r) || out.len() == 4 {
+            break;
+        }
+        if !t.is_empty() {
+            out.insert(0, t);
+        }
+    }
+    (!out.is_empty()).then(|| out.join(" · "))
+}
+
+fn asks_yes_no(row: &str) -> bool {
+    let low = row.to_lowercase();
+    ["y/n", "yes/no", "(y)es", "[y]"]
+        .iter()
+        .any(|p| low.contains(p))
+}
+
 /// The keys that answer what an agent's screen asks, for `y`, `n` or `a` (REQ-UI-044,
 /// 0.11.3), read off its last eight non-blank rows, the lowest question first:
 ///
@@ -197,11 +240,7 @@ pub fn answer_keys<'a>(rows: &[String], key: &'a str) -> Option<Vec<&'a str>> {
                 _ => None,
             };
         }
-        let low = row.to_lowercase();
-        if ["y/n", "yes/no", "(y)es", "[y]"]
-            .iter()
-            .any(|p| low.contains(p))
-        {
+        if asks_yes_no(row) {
             return Some(vec![key, "enter"]);
         }
     }
@@ -216,10 +255,11 @@ fn selected_choice(row: &str) -> Option<&str> {
 }
 
 /// What the right edge of a row offers.
-pub fn row_hint(e: &Entry) -> &'static str {
+/// `asks`: its question takes `y` or `n`.
+pub fn row_hint(e: &Entry, asks: bool) -> &'static str {
     match e.state.as_str() {
-        "blocked" => "y  n",
-        "error" => "enter to open",
+        "blocked" if asks => "y  n",
+        "blocked" | "error" => "enter to open",
         _ => "x dismiss",
     }
 }
@@ -308,13 +348,14 @@ pub(crate) fn draw_inbox(
             c.put(x0, y, "▌", &attr(theme.warn, rbg));
             c.put(x0, y + 1, "▌", &attr(theme.warn, rbg));
         }
-        let hint = row_hint(e);
+        let asks = st.asks.contains(&e.pane);
+        let hint = row_hint(e, asks);
         let room = bw.saturating_sub(hint.chars().count() + 6);
         let (a, b) = row_lines(e, st.lines.get(&e.pane).map(String::as_str), now);
         c.spans(x0 + 2, y, &crate::render::clip(&a, room), theme, rbg);
         c.spans(x0 + 2, y + 1, &crate::render::clip(&b, room), theme, rbg);
         let hx = x0 + bw - hint.chars().count() - 2;
-        if e.state == "blocked" {
+        if e.state == "blocked" && asks {
             c.put(hx, y, "y", &bold(attr(theme.accent_fg, theme.warn)));
             c.put(hx + 3, y, "n", &attr(theme.text, rbg));
         } else {
@@ -494,6 +535,25 @@ mod tests {
         for none in ["Which region?\n>", "● Done.\n\n❯\n", "$", ""] {
             assert_eq!(ask(none, "y"), None, "{none}");
         }
+    }
+
+    #[test]
+    fn ui_044_a_question_is_shown_with_what_it_is_about() {
+        let q = |s: &str| question(&s.lines().map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(
+            q("old text\n────────\n Bash command\n\n   rm -rf target\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n").as_deref(),
+            Some("Bash command · rm -rf target · Do you want to proceed?")
+        );
+        // The selection moved down: the choices above it are not the question.
+        assert_eq!(
+            q("│ Proceed? │\n│ 1. Yes │\n❯ 2. No\n").as_deref(),
+            Some("Proceed?")
+        );
+        assert_eq!(
+            q("a\nOverwrite? [y/N]\n").as_deref(),
+            Some("Overwrite? [y/N]")
+        );
+        assert_eq!(q("● Done.\n❯\n"), None);
     }
 
     #[test]

@@ -224,9 +224,50 @@ pub struct Selection {
     pub head: (u16, u16),
     /// Released: copied and kept highlighted until the next key or click.
     pub done: bool,
+    /// The light crossing a selection that was just copied: since when, and how far along it
+    /// is, in ms.
+    pub shine: Option<(Instant, u16)>,
 }
 
+/// How long the light takes to cross a copied selection, and how often it moves.
+const SHINE_MS: u16 = 450;
+const SHINE_STEP_MS: u16 = 25;
+
 impl Selection {
+    /// Moves the light on; whether it has to be drawn again.
+    fn tick_shine(&mut self, now: Instant) -> bool {
+        let Some((since, at)) = self.shine else {
+            return false;
+        };
+        let ms = now.saturating_duration_since(since).as_millis();
+        if ms >= SHINE_MS.into() {
+            self.shine = None;
+            return true;
+        }
+        let step = ms as u16 / SHINE_STEP_MS * SHINE_STEP_MS;
+        self.shine = Some((since, step));
+        step != at
+    }
+
+    /// How brightly cell (`x`, `y`) of a pane `width` cells wide is lit, 0 to 1: a slanted
+    /// band that enters at the selection's left edge and leaves at its right.
+    pub fn light(&self, x: u16, y: u16, width: u16) -> f32 {
+        let Some((_, at)) = self.shine else {
+            return 0.0;
+        };
+        let (a, b) = self.span();
+        let (left, right) = if a.1 == b.1 {
+            (a.0, b.0)
+        } else {
+            (0, width.saturating_sub(1))
+        };
+        let slanted = (right.saturating_sub(left) + b.1 - a.1) as f32;
+        let half = (slanted / 5.0).clamp(2.0, 14.0);
+        let center = -half + (slanted + 2.0 * half) * at as f32 / SHINE_MS as f32;
+        let here = x as f32 - left as f32 + y.saturating_sub(a.1) as f32;
+        (1.0 - (here - center).abs() / half).max(0.0)
+    }
+
     /// Start and end in reading order.
     fn span(&self) -> ((u16, u16), (u16, u16)) {
         let key = |p: (u16, u16)| (p.1, p.0);
@@ -362,6 +403,8 @@ pub struct App {
     /// Every session, for the navigators and the side nav.
     pub dir: crate::nav::Directory,
     dir_fetched: Option<Instant>,
+    /// The directory request on its way is for the other sessions only.
+    dir_others: bool,
     preview_fetched: Option<(String, Instant)>,
     inbox_fetched: Option<Instant>,
     /// The navigator a prompt or confirmation returns to.
@@ -422,6 +465,7 @@ impl App {
             notifications: std::collections::VecDeque::new(),
             dir: crate::nav::Directory::default(),
             dir_fetched: None,
+            dir_others: false,
             preview_fetched: None,
             inbox_fetched: None,
             remote: None,
@@ -933,6 +977,7 @@ impl App {
             }
         }
         changed |= self.tick_navigators(now);
+        changed |= self.selection.as_mut().is_some_and(|s| s.tick_shine(now));
         if changed {
             self.dirty = true;
         }
@@ -994,10 +1039,19 @@ impl App {
                 level: *level,
             })
             .collect();
+        let mut agents_elsewhere = std::collections::BTreeMap::new();
+        for s in &self.dir.sessions {
+            if s.summary.name != self.model.session {
+                for (state, n) in s.agents() {
+                    *agents_elsewhere.entry(state).or_insert(0) += n;
+                }
+            }
+        }
         femux_plugin::BarCtx {
             session: self.model.session.clone(),
             tabs,
             agents,
+            agents_elsewhere,
             cwd: self
                 .model
                 .focused()
@@ -1216,7 +1270,11 @@ impl App {
                 let names: Vec<String> = l.sessions.iter().map(|s| s.name.clone()).collect();
                 self.dir.on_list(l.sessions);
                 self.nav_to_current();
+                let others_only = std::mem::take(&mut self.dir_others);
                 for name in names {
+                    if others_only && name == self.model.session {
+                        continue;
+                    }
                     self.send(
                         m::SessionTabs { name: name.clone() },
                         Pending::DirTabs(name),
@@ -1246,11 +1304,23 @@ impl App {
             }
             (Pending::InboxLine(pane), Response::ScrollbackRead(r)) => {
                 if let Overlay::Inbox(st) = &mut self.overlay {
-                    st.lines.insert(pane, last_line(&r.lines));
+                    let (line, asks) = agent_line(&r.lines);
+                    if asks {
+                        st.asks.insert(pane.clone());
+                    } else {
+                        st.asks.remove(&pane);
+                    }
+                    st.lines.insert(pane, line);
                 }
             }
             (Pending::PanelLine(pane), Response::ScrollbackRead(r)) => {
-                self.panel.lines.insert(pane, last_line(&r.lines));
+                let (line, asks) = agent_line(&r.lines);
+                if asks {
+                    self.panel.asks.insert(pane.clone());
+                } else {
+                    self.panel.asks.remove(&pane);
+                }
+                self.panel.lines.insert(pane, line);
             }
             (Pending::Answer { pane, key, agent }, Response::ScrollbackRead(r)) => {
                 self.answer_screen(pane, &key, &agent, &row_texts(&r.lines));
@@ -1962,8 +2032,21 @@ impl App {
         let kind = rows.get(sel).map(|r| r.kind.clone());
         match chord.key.as_str() {
             "escape" | "q" => self.panel.focused = false,
-            "j" | "down" => self.panel.selected = (sel + 1).min(last),
-            "k" | "up" => self.panel.selected = sel.saturating_sub(1),
+            "j" | "down" | "k" | "up" => {
+                // An agent's question row belongs to the row above it.
+                let detail = |i: &usize| {
+                    matches!(
+                        rows[*i].kind,
+                        crate::panel::RowKind::Agent { detail: true, .. }
+                    )
+                };
+                let next = if ["j", "down"].contains(&chord.key.as_str()) {
+                    (sel + 1..rows.len()).find(|i| !detail(i))
+                } else {
+                    (0..sel).rev().find(|i| !detail(i))
+                };
+                self.panel.selected = next.unwrap_or(sel);
+            }
             "tab" => {
                 let header =
                     |r: &crate::panel::Row| matches!(r.kind, crate::panel::RowKind::Header(_));
@@ -2040,6 +2123,7 @@ impl App {
 
     /// Asks for every session, its tabs and its panes (the answers fill `self.dir`).
     pub fn refresh_dir(&mut self) {
+        self.dir_others = false;
         self.dir_fetched = Some(Instant::now());
         self.send(m::SessionList {}, Pending::DirList);
     }
@@ -2087,6 +2171,18 @@ impl App {
         {
             self.refresh_dir();
             changed = true;
+        }
+        // The bar counts agents of the other sessions too, whose events this client does not
+        // get: a look every 5 s (REQ-UI-032, 0.12.0).
+        if !nav_open
+            && !self.panel.open
+            && self.cfg.bar_modules.iter().any(|m| m == "agents")
+            && self
+                .dir_fetched
+                .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_secs(5))
+        {
+            self.refresh_dir();
+            self.dir_others = true;
         }
         if let Overlay::Inbox(st) = &self.overlay {
             // What each listed agent last said, once a second.
@@ -2772,6 +2868,7 @@ impl App {
                         anchor: (px, py),
                         head: (px, py),
                         done: false,
+                        shine: None,
                     });
                     return;
                 }
@@ -2851,6 +2948,7 @@ impl App {
         sel.done = true;
         let text = sel.text(screen);
         if !text.trim().is_empty() {
+            sel.shine = self.cfg.copy_animation.then(|| (Instant::now(), 0));
             self.yank(text);
         }
     }
@@ -2877,9 +2975,13 @@ impl App {
     }
 }
 
-/// What a pane last said (REQ-UI-044): see [`crate::inbox::said_line`].
-fn last_line(lines: &[Vec<m::Cell>]) -> String {
-    crate::inbox::said_line(&row_texts(lines))
+/// What an agent's row shows (REQ-UI-044): the question on its screen, else what it last said;
+/// and whether that question takes `y` or `n`.
+fn agent_line(lines: &[Vec<m::Cell>]) -> (String, bool) {
+    let rows = row_texts(lines);
+    let asks = crate::inbox::answer_keys(&rows, "n").is_some();
+    let line = crate::inbox::question(&rows).unwrap_or_else(|| crate::inbox::said_line(&rows));
+    (line, asks)
 }
 
 /// The text of each row.

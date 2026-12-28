@@ -166,10 +166,21 @@ async fn layout_config_sets_the_scheme_and_gaps() {
         .collect();
     ys.sort();
     assert_eq!(ys, [(0, 11), (14, 11)]);
-    // Reload without gaps: the open tab closes them up.
+    // Reload without gaps: the open tab closes them up, and pane headers, on unless the
+    // config says otherwise, take the first row.
     std::fs::write(&conf, "[layout]\nscheme = \"master\"\n").unwrap();
     c.call(ServerReload {}).await.unwrap();
     c.wait_for("gaps removed", std::time::Duration::from_secs(10), |c| {
+        rect_of(c, &a) == Some((0, 1, 40, 24))
+    })
+    .await;
+    std::fs::write(
+        &conf,
+        "[layout]\nscheme = \"master\"\npane_headers = false\n",
+    )
+    .unwrap();
+    c.call(ServerReload {}).await.unwrap();
+    c.wait_for("headers off", std::time::Duration::from_secs(10), |c| {
         rect_of(c, &a) == Some((0, 0, 40, 25))
     })
     .await;

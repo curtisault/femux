@@ -3,7 +3,7 @@
 //! `femux agent explain`, `agent.evidence`. It talks to the daemon only through the protocol
 //! (REQ-PLUG-003) and runs wherever the daemon does (tier 2 reads that machine's `/proc`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Duration;
 
 use femux_plugin::DaemonPlugin;
@@ -26,7 +26,16 @@ pub const KNOWN_AGENTS: &[&str] = &[
     "amp",
     "crush",
     "qwen",
+    "omp",
+    "pi",
 ];
+
+/// Agents whose hooks also tell when a question is answered. They may animate the screen while
+/// they wait, so output says nothing about their `blocked`.
+const TELLS_ANSWERS: &[&str] = &["omp"];
+
+/// How long before its process is noticed an agent's own report still counts as its.
+const EARLY_MS: u64 = 2000;
 
 /// After `exited`, how long until `idle` (REQ-AGT-002: "exited then idle").
 const EXITED_FOR_MS: u64 = 1000;
@@ -39,6 +48,8 @@ pub struct Settings {
     /// Tier 2 (Linux only, REQ-AGT-002 note).
     pub process_tier: bool,
     pub tick: Duration,
+    /// `[agents] commands`: more commands treated as agents (0.12.0).
+    pub commands: Vec<String>,
 }
 
 impl Default for Settings {
@@ -55,6 +66,7 @@ impl Settings {
             hold_ms: c.agents.hold_ms,
             process_tier: cfg!(target_os = "linux"),
             tick: Duration::from_millis(250),
+            commands: c.agents.commands.clone(),
         }
     }
 
@@ -72,40 +84,108 @@ struct Watch {
     fg_pid: u32,
     /// The agent in the pane, from its foreground command or a hook.
     name: Option<String>,
+    /// The agent the pane was started with as its command: it is the pane's own process, so
+    /// no shell stands behind it (0.12.0).
+    direct: Option<String>,
     tracker: Tracker,
-    /// Tier 1 or 2 has said something: tier 3 stays quiet (REQ-AGT-003).
+    /// A tier above 3 speaks for this agent: tier 3 stays quiet (REQ-AGT-003).
     tier12: bool,
     last_output: u64,
     /// Output seen since tier 3 last judged a silence.
     burst: bool,
     exited_at: Option<u64>,
-    /// What this plugin last wrote, to recognise its own `pane.meta_changed`.
-    written: Option<(String, &'static str)>,
+    /// This plugin's latest writes (state, source, since), to recognise its own
+    /// `pane.meta_changed`; more than one can be on its way back.
+    written: VecDeque<(String, &'static str, u64)>,
+    /// The agent's process while it is in the foreground, 0 otherwise: the shell coming back
+    /// is an exit only after one was.
+    agent_pid: u32,
+    /// When tier 1 last spoke with no agent process noticed yet: a program can report its state
+    /// before the foreground check sees it.
+    early: Option<u64>,
     evidence: String,
     asking: bool,
     /// Tier 2's reading of the screen for the silence that began at this output time: the
     /// state and the line it rests on (0.11.0).
     judged: Option<(u64, &'static str, String)>,
-    /// Which tier a pending screen read is for.
+    /// When the screen was last read to check a tier 1 `blocked`.
+    checked_at: u64,
+    /// Which tier a pending screen read is for; `Hook` checks a tier 1 `blocked`.
     screen_for: Option<Source>,
     /// When `agent.evidence` was last written.
     evidence_at: u64,
+}
+
+impl Watch {
+    /// Blocked on a question whose answer a hook will report: no lower tier may end it.
+    fn awaits_hook(&self) -> bool {
+        self.name
+            .as_deref()
+            .is_some_and(|n| TELLS_ANSWERS.contains(&n))
+            && self
+                .tracker
+                .current
+                .as_ref()
+                .is_some_and(|c| c.source == Source::Hook && c.state == "blocked" && c.at != 0)
+    }
 }
 
 pub fn is_agent(cmd: &str) -> bool {
     KNOWN_AGENTS.contains(&cmd)
 }
 
-/// Whether a screen line reads like the agent waits for an answer (REQ-AGT-003).
-pub fn prompt_like(line: &str) -> bool {
-    let l = line.trim_end();
-    let low = l.to_lowercase();
-    l.ends_with('?')
-        || l.ends_with(':')
-        || l == ">"
-        || ["(y/n)", "[y/n]", "(yes/no)", "[yes/no]", "press enter"]
-            .iter()
-            .any(|p| low.contains(p))
+/// The agent an interpreter runs (`node /opt/homebrew/bin/gemini`), from its arguments.
+fn script_of(args: &str) -> Option<String> {
+    let script = args
+        .split_whitespace()
+        .skip(1)
+        .find(|a| !a.starts_with('-'))?;
+    let base = script.rsplit('/').next()?;
+    let base = [".js", ".mjs", ".cjs", ".py", ".ts"]
+        .iter()
+        .find_map(|e| base.strip_suffix(e))
+        .unwrap_or(base);
+    Some(base.to_owned())
+}
+
+fn is_interpreter(cmd: &str) -> bool {
+    let c = cmd.to_ascii_lowercase();
+    ["node", "bun", "deno"].contains(&c.as_str()) || c.starts_with("python")
+}
+
+fn args_of(pid: u32) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        let b = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        return Some(String::from_utf8_lossy(&b).replace('\0', " "));
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+const YES_NO: &[&str] = &[
+    "(y/n)",
+    "[y/n]",
+    "(yes/no)",
+    "[yes/no]",
+    "(y)es/(n)o",
+    "press enter",
+];
+
+/// Whether a line asks yes/no. Above the last row only a line with nothing after the question
+/// counts: `Proceed? (y/n) y` has its answer.
+fn asks_yes_no(line: &str, last: bool) -> bool {
+    let low = line.to_lowercase();
+    let end = low.trim_end_matches([' ', ':', '>', '?', '.']);
+    YES_NO.iter().any(|p| {
+        if last {
+            low.contains(p)
+        } else {
+            end.ends_with(p)
+        }
+    })
 }
 
 /// Whether a screen line offers a choice with one selected, as agents' permission prompts do:
@@ -120,8 +200,7 @@ pub fn selected_choice(line: &str) -> bool {
     digits > 0 && rest[digits..].starts_with(". ")
 }
 
-/// Tier 2's reading of an agent's screen while it sleeps in an event loop (REQ-AGT-002,
-/// 0.11.0): `blocked` with the line when one of the last eight non-blank rows offers a
+/// How tiers 2 and 3 read a silent agent's screen (REQ-AGT-002, REQ-AGT-003): `blocked` with the line when one of the last eight non-blank rows offers a
 /// selected choice or asks yes/no; `done` with the last line otherwise. A lone `>` or `❯` is
 /// the agent's own input prompt, and a question in its answer is not a question to the user.
 pub fn judge_screen(rows: &[String]) -> (&'static str, String) {
@@ -131,14 +210,8 @@ pub fn judge_screen(rows: &[String]) -> (&'static str, String) {
         .rev()
         .take(8)
         .collect();
-    let asks = |l: &str| {
-        let low = l.to_lowercase();
-        selected_choice(l)
-            || ["(y/n)", "[y/n]", "(yes/no)", "[yes/no]", "press enter"]
-                .iter()
-                .any(|p| low.contains(p))
-    };
-    match tail.iter().find(|l| asks(l)) {
+    let asks = |(i, l): &(usize, &&String)| selected_choice(l) || asks_yes_no(l, *i == 0);
+    match tail.iter().enumerate().find(asks).map(|(_, l)| l) {
         Some(l) => ("blocked", l.trim().to_owned()),
         None => (
             "done",
@@ -166,6 +239,9 @@ pub struct Agents {
     pub settings: Settings,
     panes: HashMap<String, Watch>,
     now: u64,
+    /// When this plugin started, ms since epoch: agent states older than it are from before a
+    /// restart (0.12.0).
+    started: u64,
 }
 
 impl Agents {
@@ -174,7 +250,30 @@ impl Agents {
             settings,
             panes: HashMap::new(),
             now: 0,
+            started: 0,
         }
+    }
+
+    /// The agent a foreground command is: a known name, one from `[agents] commands`, or the
+    /// script an interpreter runs.
+    fn agent(&self, cmd: &str, pid: u32) -> Option<String> {
+        let known = |c: &str| is_agent(c) || self.settings.commands.iter().any(|x| x == c);
+        if known(cmd) {
+            return Some(cmd.to_owned());
+        }
+        if !is_interpreter(cmd) {
+            return None;
+        }
+        args_of(pid)
+            .and_then(|a| script_of(&a))
+            .filter(|s| known(s))
+    }
+
+    /// The agent in a pane's own command (`claude --resume`, `cd api && codex`).
+    fn agent_in(&self, cmd: &str) -> Option<String> {
+        cmd.split(['&', ';', '|', '\n'])
+            .map(log::program)
+            .find(|p| is_agent(p) || self.settings.commands.contains(p))
     }
 
     fn now(&self) -> u64 {
@@ -206,9 +305,13 @@ impl Agents {
         let Some(w) = self.panes.get_mut(pane) else {
             return Vec::new();
         };
-        if source.tier() < 3 {
+        if source.tier() == 1 || (source.tier() == 2 && self.settings.process_tier) {
             w.tier12 = true;
         }
+        if source.tier() == 1 {
+            w.early = (w.agent_pid == 0).then_some(now);
+        }
+        let hold = if w.awaits_hook() { u64::MAX } else { hold };
         let before = w.tracker.current.clone();
         if !w.tracker.propose(state, source, now, hold) {
             // REQ-LOG-005: why an offer was not taken. A tier repeating itself every tick is
@@ -260,7 +363,11 @@ impl Agents {
             .emit();
         w.evidence = evidence;
         let j = w.tracker.current.clone().unwrap();
-        w.written = Some((j.state.clone(), source.as_str()));
+        w.written
+            .push_back((j.state.clone(), source.as_str(), j.since));
+        while w.written.len() > 8 {
+            w.written.pop_front();
+        }
         let mut set: BTreeMap<String, String> = [
             ("agent.state", j.state.clone()),
             ("agent.source", source.as_str().to_owned()),
@@ -388,10 +495,35 @@ impl Agents {
         let Some(w) = self.panes.get_mut(pane) else {
             return Vec::new();
         };
-        if w.tier12 {
-            return Vec::new();
-        }
         let quiet = now.saturating_sub(w.last_output);
+        if w.tier12 {
+            // A hook said `blocked` and no hook tells when the answer came: output well after
+            // it means a look at the screen, where the question may be gone (0.12.0).
+            let hold = self.settings.hold_ms;
+            let answered = w.tracker.current.as_ref().is_some_and(|c| {
+                c.source.tier() == 1
+                    && c.state == "blocked"
+                    && now.saturating_sub(c.at) >= hold
+                    && w.last_output > c.at
+            });
+            if !answered
+                || w.awaits_hook()
+                || quiet >= after
+                || now.saturating_sub(w.checked_at) < 1000
+            {
+                return Vec::new();
+            }
+            w.checked_at = now;
+            w.screen_for = Some(Source::Hook);
+            return vec![
+                m::ScrollbackRead {
+                    pane_id: pane.to_owned(),
+                    from_line: 0,
+                    count: 500,
+                }
+                .into(),
+            ];
+        }
         if quiet < after {
             w.burst = true;
             let e = format!("heuristic: output {:.1}s ago", quiet as f64 / 1000.0);
@@ -426,64 +558,117 @@ impl Agents {
             .panes
             .get(pane)
             .map_or(0, |w| self.now().saturating_sub(w.last_output));
-        let last = lines
-            .iter()
-            .map(|l| {
-                l.iter()
-                    .map(|c| if c.ch.is_empty() { " " } else { c.ch.as_str() })
-                    .collect::<String>()
-            })
-            .map(|l| l.trim_end().to_owned())
-            .rfind(|l| !l.is_empty())
-            .unwrap_or_default();
-        let state = if prompt_like(&last) {
-            "blocked"
-        } else {
-            "done"
-        };
+        let (state, line) = judge_screen(&screen_rows(lines));
+        if asked == Some(Source::Hook) {
+            if state == "blocked" {
+                return Vec::new();
+            }
+            let e = "heuristic: output resumed and the question is off the screen".to_owned();
+            return self.propose(pane, "working", Source::Heuristic, e);
+        }
         let evidence = format!(
-            "heuristic: silent for {:.1}s after output; last line {last:?}",
+            "heuristic: silent for {:.1}s after output; screen: {line:?}",
             quiet as f64 / 1000.0
         );
         self.propose(pane, state, Source::Heuristic, evidence)
     }
 
     fn on_info(&mut self, i: &m::PaneInfoOk) -> Vec<Request> {
+        let agent = self.agent(&i.fg_cmd, i.fg_pid);
+        let direct = i.cmd.as_deref().and_then(|c| self.agent_in(c));
+        let since = i.meta.get("agent.since").and_then(|s| s.parse().ok());
+        // What an agent of before the restart left behind says nothing about this process.
+        let stale = i.meta.contains_key("agent.state")
+            && since.map_or(i.restored, |s: u64| s < self.started);
         let w = self.panes.entry(i.id.clone()).or_default();
         w.asking = false;
         w.shell_pid = i.pid;
         w.fg_pid = i.fg_pid;
+        w.direct = direct;
         if w.last_output != i.last_output && w.screen_for == Some(Source::Process) {
             // New output: a screen read still outstanding is about an old silence.
             w.screen_for = None;
         }
         w.last_output = i.last_output;
         w.tracker.observe(i.last_output, i.fg_pid);
-        if let Some(n) = i.meta.get("agent.name") {
+        let own = i.fg_pid == i.pid;
+        if let Some(n) = i.meta.get("agent.name").filter(|_| !stale) {
             w.name = Some(n.clone());
-        } else if is_agent(&i.fg_cmd) {
-            w.name = Some(i.fg_cmd.clone());
+        } else if agent.is_some() {
+            w.name = agent.clone();
+        } else if own && w.direct.is_some() {
+            w.name = w.direct.clone();
         }
-        if w.name.is_none() || w.fg_pid == 0 || w.fg_pid == w.shell_pid {
-            return Vec::new();
+        let mut out = Vec::new();
+        if stale {
+            out.push(forget(&i.id, FORGET));
+            let running = i
+                .meta
+                .get("agent.state")
+                .is_some_and(|s| s != "idle" && s != "exited");
+            if i.restored && running && i.meta.contains_key("agent.session") {
+                // `femux agent resume --all` starts what the restart cut off, and only that.
+                out.push(set(&i.id, "agent.interrupted", "1"));
+            }
         }
-        if self.settings.process_tier {
+        if w.name.is_none() || w.fg_pid == 0 || (own && agent.is_none() && w.direct.is_none()) {
+            return out;
+        }
+        if !own {
+            w.agent_pid = w.fg_pid;
+        }
+        // A shell that waits for the agent it runs (fish does not exec a last command) says
+        // nothing by its own state.
+        let shell_waits = own && agent.is_none();
+        out.extend(if self.settings.process_tier && !shell_waits {
             self.process_tier(&i.id)
         } else {
             self.heuristic_tier(&i.id)
-        }
+        });
+        out
     }
 
     /// The pane's process changed (REQ-AGT-002): an agent started, or the shell is back.
     fn on_fg(&mut self, f: &m::PaneFgChanged) -> Vec<Request> {
         let now = self.now();
-        let process = self.settings.process_tier;
+        let agent = self.agent(&f.cmd, f.pid);
         let w = self.panes.entry(f.pane_id.clone()).or_default();
+        let new = w.fg_pid != f.pid || w.name.is_none();
         w.fg_pid = f.pid;
         w.tracker.observe(w.last_output, f.pid);
-        if w.shell_pid != 0 && f.pid == w.shell_pid {
-            if w.name.is_some() && w.exited_at.is_none() && process {
+        if let Some(name) = agent {
+            if !new {
+                return vec![Agents::info(&f.pane_id)];
+            }
+            let e = format!("process: {name} (pid {}) started", f.pid);
+            w.name = Some(name);
+            w.agent_pid = f.pid;
+            w.exited_at = None;
+            if w.early
+                .take()
+                .is_some_and(|at| now.saturating_sub(at) < EARLY_MS)
+            {
+                // It has already said how it is.
+                return vec![Agents::info(&f.pane_id)];
+            }
+            w.tier12 = false;
+            w.burst = false;
+            w.tracker.release();
+            let mut out = self.propose(&f.pane_id, "working", Source::Process, e);
+            if let Some(w) = self.panes.get_mut(&f.pane_id)
+                && !self.settings.process_tier
+            {
+                // Tier 2 has no more to say here; tier 3 goes on from the first output.
+                w.tracker.release();
+            }
+            out.push(Agents::info(&f.pane_id));
+            return out;
+        }
+        if w.shell_pid != 0 && f.pid == w.shell_pid && w.direct.is_none() {
+            if w.name.is_some() && w.agent_pid != 0 {
+                w.agent_pid = 0;
                 w.exited_at = Some(now);
+                w.tracker.release();
                 let e = format!(
                     "process: the shell (pid {}) is in the foreground again",
                     f.pid
@@ -491,14 +676,6 @@ impl Agents {
                 return self.propose(&f.pane_id, "exited", Source::Process, e);
             }
             return Vec::new();
-        }
-        if is_agent(&f.cmd) {
-            w.name = Some(f.cmd.clone());
-            w.exited_at = None;
-            if process {
-                let e = format!("process: {} (pid {}) started", f.cmd, f.pid);
-                return self.propose(&f.pane_id, "working", Source::Process, e);
-            }
         }
         vec![Agents::info(&f.pane_id)]
     }
@@ -514,7 +691,11 @@ impl Agents {
             .and_then(|s| Source::parse(s))
             .unwrap_or(Source::Hook);
         let w = self.panes.entry(c.pane_id.clone()).or_default();
-        if w.written.as_ref() == Some(&(state.clone(), source.as_str())) {
+        let since = c.set.get("agent.since").and_then(|s| s.parse().ok());
+        if w.written
+            .iter()
+            .any(|(st, src, at)| st == state && *src == source.as_str() && Some(*at) == since)
+        {
             return Vec::new(); // our own write coming back
         }
         if let Some(n) = c.set.get("agent.name") {
@@ -545,6 +726,7 @@ impl DaemonPlugin for Agents {
         if !self.settings.enabled {
             return Vec::new();
         }
+        self.started = self.now();
         vec![m::SessionList {}.into()]
     }
 
@@ -615,8 +797,12 @@ impl DaemonPlugin for Agents {
             {
                 w.exited_at = None;
                 w.name = None;
+                w.tier12 = false;
+                w.burst = false;
                 let e = "process: the agent exited".to_owned();
                 out.extend(self.propose(&id, "idle", Source::Process, e));
+                // The next command in this pane is not this agent.
+                out.push(forget(&id, &["agent.name"]));
                 continue;
             }
             if w.name.is_some() && !w.asking {
@@ -662,6 +848,33 @@ impl DaemonPlugin for Agents {
     }
 }
 
+/// What an agent's pane carries besides `agent.session`, which outlives it.
+const FORGET: &[&str] = &[
+    "agent.state",
+    "agent.source",
+    "agent.since",
+    "agent.evidence",
+    "agent.name",
+];
+
+fn set(pane: &str, key: &str, value: &str) -> Request {
+    m::PaneSetMeta {
+        pane_id: pane.to_owned(),
+        set: Some([(key.to_owned(), value.to_owned())].into()),
+        unset: None,
+    }
+    .into()
+}
+
+fn forget(pane: &str, keys: &[&str]) -> Request {
+    m::PaneSetMeta {
+        pane_id: pane.to_owned(),
+        set: None,
+        unset: Some(keys.iter().map(|k| (*k).to_owned()).collect()),
+    }
+    .into()
+}
+
 fn collect(n: &m::LayoutNode, out: &mut Vec<String>) {
     match n {
         m::LayoutNode::PaneNode(p) => out.push(p.id.clone()),
@@ -674,20 +887,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prompts_look_like_questions() {
-        for l in [
-            "Proceed? ",
-            "Run docker compose up -d db? (y/n)",
-            "Allow? [y/N]",
-            "Enter a region:",
-            ">",
-        ] {
-            assert!(prompt_like(l), "{l}");
-        }
-        for l in ["Updated docs/api/pagination.md", "131 passed, 0 failed", ""] {
-            assert!(!prompt_like(l), "{l}");
-        }
-        assert!(is_agent("claude") && !is_agent("vim"));
+    fn agt_003_only_an_open_question_is_a_question() {
+        let is = |t: &str| judge_screen(&rows(t)).0;
+        assert_eq!(is("Run docker compose up -d db? (y/n)"), "blocked");
+        assert_eq!(is("Add a.rs to the chat? (Y)es/(N)o [Yes]:"), "blocked");
+        assert_eq!(is("Allow? [y/N]\n  esc to cancel"), "blocked");
+        assert_eq!(is("Proceed? (y/n) y\nall-done"), "done");
+        assert_eq!(is("Done. Want me to open a PR?"), "done");
+        assert_eq!(is("❯ 1. Yes\n  2. No\n\nEsc to cancel"), "blocked");
+        assert!(is_agent("claude") && is_agent("omp") && !is_agent("vim"));
+    }
+
+    #[test]
+    fn agt_002_agents_are_found_behind_interpreters_and_in_commands() {
+        assert_eq!(
+            script_of("node --no-warnings /opt/homebrew/bin/gemini -p x").as_deref(),
+            Some("gemini")
+        );
+        assert_eq!(script_of("node"), None);
+        assert!(is_interpreter("node") && is_interpreter("Python") && !is_interpreter("vim"));
+        let a = Agents::new(Settings {
+            commands: vec!["my-claude".into()],
+            ..Settings::from_config(&femux_config::Config::default())
+        });
+        assert_eq!(a.agent_in("cd api && codex").as_deref(), Some("codex"));
+        assert_eq!(a.agent_in("X=1 /opt/claude -c").as_deref(), Some("claude"));
+        assert_eq!(a.agent_in("my-claude").as_deref(), Some("my-claude"));
+        assert_eq!(a.agent_in("vim claude"), None);
+    }
+
+    #[test]
+    fn agt_001_a_state_reported_before_the_process_is_noticed_stands() {
+        let mut a = Agents::new(Settings {
+            process_tier: false,
+            ..Settings::from_config(&femux_config::Config::default())
+        });
+        a.now = 10_000;
+        let fg = m::PaneFgChanged {
+            seq: 0,
+            ts: 0,
+            pane_id: "p".into(),
+            cmd: "claude".into(),
+            pid: 42,
+        };
+        a.panes.entry("p".into()).or_default();
+        a.propose("p", "blocked", Source::Hook, String::new());
+        a.now = 10_300;
+        a.on_fg(&fg);
+        let now = |a: &Agents| {
+            let c = a.panes["p"].tracker.current.clone().unwrap();
+            (c.state, c.source)
+        };
+        assert_eq!(now(&a), ("blocked".to_owned(), Source::Hook));
+        assert!(a.panes["p"].tier12);
+        // One left over from long before is not the new process's.
+        a.panes.clear();
+        a.panes.entry("p".into()).or_default();
+        a.propose("p", "done", Source::Hook, String::new());
+        a.now = 20_000;
+        a.on_fg(&fg);
+        assert_eq!(now(&a), ("working".to_owned(), Source::Process));
     }
 
     fn rows(s: &str) -> Vec<String> {

@@ -54,6 +54,9 @@ pub struct Tab {
     pub layout_gen: u64,
     /// `[layout] gaps`: blank cells beside each separator.
     pub gap: u16,
+    /// `[layout] pane_headers`: with two tiled panes or more, the first row stays free, so
+    /// there is a row above every pane (REQ-UI-013).
+    pub top_row: bool,
     /// Input to any pane goes to all of them (ADR-022).
     pub broadcast: bool,
     /// The floats are hidden: running, not shown (ADR-022).
@@ -76,19 +79,34 @@ impl Tab {
         }
     }
 
+    /// The part of the tab its tiled panes share.
+    pub fn tiled_area(&self) -> Rect {
+        let a = self.area();
+        let split = matches!(self.tree, Some(Node::Split { .. }));
+        if self.top_row && split && a.h >= 4 {
+            return Rect {
+                y: 1,
+                h: a.h - 1,
+                ..a
+            };
+        }
+        a
+    }
+
     /// Rectangles of every pane (tiled, then floats clipped to the tab), ignoring zoom.
     /// The scheme (REQ-UI-010) decides how the tiled panes are arranged: `bsp` follows the
     /// tree, `master` and `scroll` derive from the tree's pane order.
     pub fn all_rects(&self) -> Vec<(PaneId, Rect)> {
-        let area = self.area();
+        let tiled = self.tiled_area();
         let mut out = match (&self.tree, self.scheme) {
             (None, _) => Vec::new(),
-            (Some(t), Scheme::Bsp) => t.rects(area, self.gap),
-            (Some(t), Scheme::Master) => crate::layout::master_rects(&t.panes(), area, self.gap),
+            (Some(t), Scheme::Bsp) => t.rects(tiled, self.gap),
+            (Some(t), Scheme::Master) => crate::layout::master_rects(&t.panes(), tiled, self.gap),
             (Some(t), Scheme::Scroll) => {
-                crate::layout::scroll_rects(&t.panes(), &self.focus, area, self.gap)
+                crate::layout::scroll_rects(&t.panes(), &self.focus, tiled, self.gap)
             }
         };
+        let area = self.area();
         for (p, r) in &self.floats {
             let x = r.x.min(area.w.saturating_sub(1));
             let y = r.y.min(area.h.saturating_sub(1));

@@ -1,5 +1,10 @@
 //! The daemon core: configuration, pane processes and the request handlers.
 
+mod layouts;
+mod panes;
+mod server;
+mod sessions;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,6 +60,8 @@ pub struct Config {
     pub config_path: Option<PathBuf>,
     /// `[layout] gaps` and `scheme`: new tabs start with them.
     pub gaps: u16,
+    /// `[layout] pane_headers`: split tabs keep their first row free for the client.
+    pub top_row: bool,
     pub scheme: m::Scheme,
     /// REQ-STORE-003: snapshot this long after a layout change, and this often while dirty.
     pub snapshot_debounce: Duration,
@@ -90,6 +97,7 @@ impl Config {
             passthrough: false,
             config_path: None,
             gaps: 0,
+            top_row: false,
             scheme: m::Scheme::Bsp,
             snapshot_debounce: Duration::from_millis(500),
             snapshot_interval: Duration::from_secs(30),
@@ -137,6 +145,8 @@ pub struct Settings {
     pub read_allow: Vec<String>,
     /// `[layout] gaps` for every tab; `scheme` for new tabs.
     pub gaps: u16,
+    /// `[layout] pane_headers`: split tabs keep their first row free for the client.
+    pub top_row: bool,
     pub scheme: m::Scheme,
     /// `[debug] level` as last read (REQ-LOG-003).
     pub log_level: femux_config::LogLevel,
@@ -272,6 +282,7 @@ impl Daemon {
             env_allow: cfg.env_allow.clone(),
             read_allow: cfg.read_allow.clone(),
             gaps: cfg.gaps,
+            top_row: cfg.top_row,
             scheme: cfg.scheme,
             log_level: cfg.log_level,
         };
@@ -711,9 +722,9 @@ impl Daemon {
             .and_then(|t| st.tabs.get(t))
             .map_or((80, 24), |t| t.size);
         let tab_id = new_id();
-        let (gap, scheme) = {
+        let (gap, top_row, scheme) = {
             let s = self.settings.lock();
-            (s.gaps, s.scheme)
+            (s.gaps, s.top_row, s.scheme)
         };
         st.tabs.insert(
             tab_id.clone(),
@@ -730,6 +741,7 @@ impl Daemon {
                 rects: Vec::new(),
                 layout_gen: 0,
                 gap,
+                top_row,
                 broadcast: false,
                 floats_hidden: false,
             },
@@ -1114,706 +1126,64 @@ impl Daemon {
         use Request as Q;
         Ok(match req {
             Q::Hello(_) => return Err(invalid("already greeted")),
-            Q::SessionList(_) => {
-                let sessions = st
-                    .sessions
-                    .values()
-                    .map(|s| m::SessionSummary {
-                        name: s.name.clone(),
-                        root: s.root.to_string_lossy().into_owned(),
-                        tabs: s.tabs.len() as u32,
-                        clients: st
-                            .views
-                            .values()
-                            .filter(|v| v.session == s.name)
-                            .map(|v| v.conn)
-                            .collect::<std::collections::BTreeSet<_>>()
-                            .len() as u32,
-                        created: s.created,
-                        last_activity: s
-                            .tabs
-                            .iter()
-                            .filter_map(|t| st.tabs.get(t))
-                            .flat_map(|t| t.panes())
-                            .filter_map(|p| st.panes.get(&p))
-                            .map(|p| p.activity.load(std::sync::atomic::Ordering::Relaxed))
-                            .max()
-                            .unwrap_or(0)
-                            .max(s.created),
-                    })
-                    .collect();
-                Response::SessionList(m::SessionListOk { sessions })
-            }
-            Q::SessionTabs(r) => {
-                let first = st
-                    .session(&r.name)?
-                    .tabs
-                    .first()
-                    .cloned()
-                    .unwrap_or_default();
-                let snapshot = st.snapshot(&r.name, &first)?;
-                Response::SessionTabs(m::SessionTabsOk {
-                    tabs: snapshot.tabs,
-                })
-            }
-            Q::SessionCreate(r) => {
-                if r.name.is_empty() {
-                    return Err(invalid("session name is empty"));
-                }
-                if st.sessions.contains_key(&r.name) {
-                    return Err(conflict(format!("session {:?} exists", r.name)));
-                }
-                let root = r
-                    .root
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| self.cfg.home.clone());
-                st.sessions.insert(
-                    r.name.clone(),
-                    Session {
-                        name: r.name.clone(),
-                        root,
-                        created: created_now(),
-                        tabs: Vec::new(),
-                        marks: BTreeMap::new(),
-                        host: None,
-                        file: r.file.clone(),
-                    },
-                );
-                st.had_session = true;
-                self.emit(
-                    m::SessionCreated {
-                        name: r.name.clone(),
-                        ..Default::default()
-                    },
-                    State::session_scope(&r.name),
-                );
-                if let Err(e) = self.create_tab(st, &r.name, None, None, None, None, false) {
-                    st.sessions.remove(&r.name);
-                    return Err(e);
-                }
-                Response::SessionCreate(m::SessionCreateOk { name: r.name })
-            }
-            Q::SessionAttach(r) => {
-                let s = st.session(&r.name)?;
-                let tab = match r.tab {
-                    Some(t) if s.tabs.contains(&t) => t,
-                    Some(t) => {
-                        return Err(not_found(format_args!("tab {t} in session {:?}", r.name)));
-                    }
-                    None => s.tabs.first().cloned().ok_or_else(|| not_found("tab"))?,
-                };
-                let caps = st.conns.get(&conn.id).and_then(|c| c.caps.clone());
-                let cols = r.cols.or(caps.as_ref().map(|c| c.cols)).unwrap_or(80);
-                let rows = r.rows.or(caps.as_ref().map(|c| c.rows)).unwrap_or(24);
-                let view_id = new_id();
-                st.views.insert(
-                    view_id.clone(),
-                    View {
-                        id: view_id.clone(),
-                        conn: conn.id,
-                        session: r.name.clone(),
-                        tab: tab.clone(),
-                        cols,
-                        rows,
-                        frames: FrameState::new(),
-                    },
-                );
-                if let Some(caps) = &caps {
-                    Self::set_session_host(st, &r.name, Some(host_caps(caps)));
-                }
-                self.emit(
-                    m::ViewAttached {
-                        view_id: view_id.clone(),
-                        session: r.name.clone(),
-                        ..Default::default()
-                    },
-                    State::session_scope(&r.name),
-                );
-                self.schedule_resize(st, &tab);
-                let snapshot = st.snapshot(&r.name, &tab)?;
-                Response::SessionAttach(m::SessionAttachOk { view_id, snapshot })
-            }
+            Q::SessionList(_) => self.session_list(st)?,
+            Q::SessionTabs(r) => self.session_tabs(st, r)?,
+            Q::SessionCreate(r) => self.session_create(st, r)?,
+            Q::SessionAttach(r) => self.session_attach(st, conn, r)?,
             Q::SessionDetach(r) => {
                 st.view(&r.view_id)?;
                 self.detach(st, &r.view_id);
                 Response::SessionDetach(m::Empty {})
             }
-            Q::SessionRename(r) => {
-                st.session(&r.name)?;
-                if r.new.is_empty() {
-                    return Err(invalid("session name is empty"));
-                }
-                if st.sessions.contains_key(&r.new) {
-                    return Err(conflict(format!("session {:?} exists", r.new)));
-                }
-                let mut s = st.sessions.remove(&r.name).unwrap();
-                s.name = r.new.clone();
-                st.sessions.insert(r.new.clone(), s);
-                for t in st.tabs.values_mut().filter(|t| t.session == r.name) {
-                    t.session = r.new.clone();
-                }
-                for v in st.views.values_mut().filter(|v| v.session == r.name) {
-                    v.session = r.new.clone();
-                }
-                self.emit(
-                    m::SessionRenamed {
-                        name: r.name,
-                        new: r.new.clone(),
-                        ..Default::default()
-                    },
-                    State::session_scope(&r.new),
-                );
-                Response::SessionRename(m::Empty {})
-            }
+            Q::SessionRename(r) => self.session_rename(st, r)?,
             Q::SessionKill(r) => {
                 st.session(&r.name)?;
                 self.close_session(st, &r.name);
                 Response::SessionKill(m::Empty {})
             }
-            Q::ViewResize(r) => {
-                let v = st.view_mut(&r.view_id)?;
-                v.cols = r.cols.max(1);
-                v.rows = r.rows.max(1);
-                let (tab, session) = (v.tab.clone(), v.session.clone());
-                self.emit(
-                    m::ViewResized {
-                        view_id: r.view_id,
-                        cols: r.cols,
-                        rows: r.rows,
-                        ..Default::default()
-                    },
-                    State::session_scope(&session),
-                );
-                self.schedule_resize(st, &tab);
-                Response::ViewResize(m::Empty {})
-            }
-            Q::TabCreate(r) => {
-                let (tab_id, pane_id) = self.create_tab(
-                    st,
-                    &r.session,
-                    r.cwd.as_deref(),
-                    r.cmd,
-                    r.title,
-                    r.index,
-                    r.restore.unwrap_or(false),
-                )?;
-                Response::TabCreate(m::TabCreateOk { tab_id, pane_id })
-            }
-            Q::TabSelect(r) => {
-                let session = st.tab(&r.tab_id)?.session.clone();
-                // Without a view every view of the session switches (ADR-016 #8).
-                let views: Vec<String> = match &r.view_id {
-                    Some(v) => {
-                        if st.view(v)?.session != session {
-                            return Err(invalid("tab is in another session"));
-                        }
-                        vec![v.clone()]
-                    }
-                    None => st
-                        .views
-                        .values()
-                        .filter(|v| v.session == session)
-                        .map(|v| v.id.clone())
-                        .collect(),
-                };
-                for view_id in views {
-                    let v = st.view_mut(&view_id)?;
-                    let old = std::mem::replace(&mut v.tab, r.tab_id.clone());
-                    v.frames.need_full = true;
-                    self.emit(
-                        m::TabSelected {
-                            view_id,
-                            tab_id: r.tab_id.clone(),
-                            ..Default::default()
-                        },
-                        State::session_scope(&session),
-                    );
-                    self.schedule_resize(st, &old);
-                }
-                self.schedule_resize(st, &r.tab_id);
-                Response::TabSelect(m::Empty {})
-            }
+            Q::ViewResize(r) => self.view_resize(st, r)?,
+            Q::TabCreate(r) => self.tab_create(st, r)?,
+            Q::TabSelect(r) => self.tab_select(st, r)?,
             Q::TabClose(r) => {
                 st.tab(&r.tab_id)?;
                 self.close_tab(st, &r.tab_id);
                 Response::TabClose(m::Empty {})
             }
-            Q::TabMove(r) => {
-                let session = st.tab(&r.tab_id)?.session.clone();
-                let s = st.sessions.get_mut(&session).unwrap();
-                s.tabs.retain(|t| *t != r.tab_id);
-                let at = (r.index as usize).min(s.tabs.len());
-                s.tabs.insert(at, r.tab_id.clone());
-                self.emit(
-                    m::TabMoved {
-                        tab_id: r.tab_id,
-                        index: at as u32,
-                        ..Default::default()
-                    },
-                    State::session_scope(&session),
-                );
-                Response::TabMove(m::Empty {})
-            }
-            Q::TabSet(r) => {
-                let tab = st.tab_mut(&r.tab_id)?;
-                let floats_changed = r.floats_hidden.is_some_and(|h| h != tab.floats_hidden);
-                if let Some(b) = r.broadcast {
-                    tab.broadcast = b;
-                }
-                let mut refocused = None;
-                if let Some(h) = r.floats_hidden {
-                    tab.floats_hidden = h;
-                    // Focus leaves a float that is hidden.
-                    if h && tab.floats.iter().any(|(p, _)| *p == tab.focus)
-                        && let Some(first) =
-                            tab.tree.as_ref().and_then(|t| t.panes().first().cloned())
-                    {
-                        tab.focus = first.clone();
-                        refocused = Some(first);
-                    }
-                }
-                let (session, broadcast, floats_hidden) =
-                    (tab.session.clone(), tab.broadcast, tab.floats_hidden);
-                self.emit(
-                    m::TabFlags {
-                        tab_id: r.tab_id.clone(),
-                        broadcast,
-                        floats_hidden,
-                        ..Default::default()
-                    },
-                    State::session_scope(&session),
-                );
-                if let Some(pane_id) = refocused {
-                    self.emit(
-                        m::LayoutFocused {
-                            tab_id: r.tab_id.clone(),
-                            pane_id,
-                            ..Default::default()
-                        },
-                        State::session_scope(&session),
-                    );
-                }
-                if floats_changed {
-                    self.layout_changed(st, &r.tab_id);
-                }
-                Response::TabSet(m::Empty {})
-            }
-            Q::TabRename(r) => {
-                let tab = st.tab_mut(&r.tab_id)?;
-                tab.title = Some(r.title.clone());
-                let session = tab.session.clone();
-                self.emit(
-                    m::TabRenamed {
-                        tab_id: r.tab_id,
-                        title: r.title,
-                        ..Default::default()
-                    },
-                    State::session_scope(&session),
-                );
-                Response::TabRename(m::Empty {})
-            }
-            Q::LayoutSplit(r) => {
-                let tab_id = st.pane(&r.pane_id)?.tab.clone();
-                let tab = st.tab(&tab_id)?;
-                if !tab.tree.as_ref().is_some_and(|t| t.contains(&r.pane_id)) {
-                    return Err(invalid("only tiled panes can be split"));
-                }
-                let (dir, new_first) = match r.preselect {
-                    Some(d) => preselect(d),
-                    None => (r.dir, false),
-                };
-                let keep = match r.ratio {
-                    Some(q) => Ratio::new(q.num, q.den)
-                        .ok_or_else(|| invalid("ratio must be in [0, 1]"))?,
-                    None => half(),
-                };
-                let cwd = r
-                    .cwd
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from(&st.pane(&r.pane_id).unwrap().cwd));
-                let size = st.pane(&r.pane_id)?.size;
-                let new = self.spawn_pane(st, &tab_id, &cwd, r.cmd, size)?;
-                let tab = st.tabs.get_mut(&tab_id).unwrap();
-                tab.tree
-                    .as_mut()
-                    .unwrap()
-                    .split(&r.pane_id, new.clone(), dir, keep, new_first);
-                tab.focus = new.clone();
-                tab.zoomed = false;
-                let ev = tab.layout_event();
-                let session = tab.session.clone();
-                self.emit(
-                    m::PaneSpawned {
-                        pane_id: new.clone(),
-                        tab_id: tab_id.clone(),
-                        ..Default::default()
-                    },
-                    st.pane_scope(&new),
-                );
-                self.emit(ev, State::session_scope(&session));
-                self.emit(
-                    m::LayoutFocused {
-                        tab_id: tab_id.clone(),
-                        pane_id: new.clone(),
-                        ..Default::default()
-                    },
-                    State::session_scope(&session),
-                );
-                self.apply_geometry(st, &tab_id);
-                Response::LayoutSplit(m::LayoutSplitOk { pane_id: new })
-            }
+            Q::TabMove(r) => self.tab_move(st, r)?,
+            Q::TabSet(r) => self.tab_set(st, r)?,
+            Q::TabRename(r) => self.tab_rename(st, r)?,
+            Q::LayoutSplit(r) => self.layout_split(st, r)?,
             Q::LayoutClose(r) => {
                 st.pane(&r.pane_id)?;
                 self.remove_pane(st, &r.pane_id);
                 Response::LayoutClose(m::Empty {})
             }
-            Q::LayoutFocus(r) => {
-                // With a view, the view's tab; without one, the given pane's tab (ADR-016 #9).
-                let tab_id = match (&r.view_id, &r.pane_id) {
-                    (Some(v), _) => st.view(v)?.tab.clone(),
-                    (None, Some(p)) => st.pane(p)?.tab.clone(),
-                    (None, None) => return Err(invalid("give a view_id or a pane_id")),
-                };
-                let tab = st.tab(&tab_id)?;
-                let origin = match (&r.view_id, &r.pane_id) {
-                    (None, Some(p)) => p.clone(),
-                    _ => tab.focus.clone(),
-                };
-                let target = match (r.pane_id, r.dir) {
-                    (Some(p), None) => {
-                        if !tab.panes().contains(&p) {
-                            return Err(not_found(format_args!("pane {p} in the view's tab")));
-                        }
-                        p
-                    }
-                    (_, Some(d)) => neighbor(&tab.all_rects(), &origin, d)
-                        .or_else(|| {
-                            // The scroll strip hides panes past its edge: step along the
-                            // pane order instead so they can be reached (REQ-UI-010).
-                            if tab.scheme != m::Scheme::Scroll {
-                                return None;
-                            }
-                            let order = tab.tree.as_ref()?.panes();
-                            let i = order.iter().position(|p| *p == origin)?;
-                            match d {
-                                m::Direction::L => order.get(i + 1).cloned(),
-                                m::Direction::H => {
-                                    i.checked_sub(1).and_then(|j| order.get(j).cloned())
-                                }
-                                _ => None,
-                            }
-                        })
-                        .unwrap_or_else(|| tab.focus.clone()),
-                    (None, None) => return Err(invalid("give a pane_id or a dir")),
-                };
-                let tab = st.tabs.get_mut(&tab_id).unwrap();
-                tab.focus = target.clone();
-                let session = tab.session.clone();
-                self.emit(
-                    m::LayoutFocused {
-                        tab_id: tab_id.clone(),
-                        pane_id: target.clone(),
-                        ..Default::default()
-                    },
-                    State::session_scope(&session),
-                );
-                // Zoom shows the focused pane; the scroll strip follows it (REQ-UI-010).
-                if tab.zoomed || tab.scheme == m::Scheme::Scroll {
-                    self.apply_geometry(st, &tab_id);
-                }
-                Response::LayoutFocus(m::LayoutFocusOk { pane_id: target })
-            }
-            Q::LayoutResize(r) => {
-                let tab_id = st.pane(&r.pane_id)?.tab.clone();
-                let tab = st.tabs.get_mut(&tab_id).unwrap();
-                let (area, gap) = (tab.area(), tab.gap);
-                let moved = tab
-                    .tree
-                    .as_mut()
-                    .is_some_and(|t| t.resize(&r.pane_id, r.dir, r.delta_cells, area, gap));
-                if !moved {
-                    return Err(invalid("no separator to move in that direction"));
-                }
-                self.layout_changed(st, &tab_id);
-                Response::LayoutResize(m::Empty {})
-            }
-            Q::LayoutSwap(r) => {
-                let (ta, tb) = (st.pane(&r.a)?.tab.clone(), st.pane(&r.b)?.tab.clone());
-                if ta != tb {
-                    return Err(invalid("panes are in different tabs"));
-                }
-                let tab = st.tabs.get_mut(&ta).unwrap();
-                let tiled = |t: &Tab, p: &str| t.tree.as_ref().is_some_and(|n| n.contains(p));
-                if !tiled(tab, &r.a) || !tiled(tab, &r.b) {
-                    return Err(invalid("only tiled panes can be swapped"));
-                }
-                tab.tree.as_mut().unwrap().swap(&r.a, &r.b);
-                self.layout_changed(st, &ta);
-                Response::LayoutSwap(m::Empty {})
-            }
-            Q::LayoutEqualize(r) => {
-                let tab = st.tab_mut(&r.tab_id)?;
-                if let Some(t) = tab.tree.as_mut() {
-                    t.equalize();
-                }
-                self.layout_changed(st, &r.tab_id);
-                Response::LayoutEqualize(m::Empty {})
-            }
-            Q::LayoutRotate(r) => {
-                let tab_id = st.pane(&r.pane_id)?.tab.clone();
-                let tab = st.tabs.get_mut(&tab_id).unwrap();
-                if !tab.tree.as_mut().is_some_and(|t| t.rotate(&r.pane_id)) {
-                    return Err(invalid("pane is not in a split"));
-                }
-                self.layout_changed(st, &tab_id);
-                Response::LayoutRotate(m::Empty {})
-            }
-            Q::LayoutZoom(r) => {
-                let tab = st.tab_mut(&r.tab_id)?;
-                tab.zoomed = r.on.unwrap_or(!tab.zoomed);
-                let zoomed = tab.zoomed;
-                self.layout_changed(st, &r.tab_id);
-                Response::LayoutZoom(m::LayoutZoomOk { zoomed })
-            }
-            Q::LayoutFloat(r) => {
-                let tab_id = st.pane(&r.pane_id)?.tab.clone();
-                let tab = st.tabs.get_mut(&tab_id).unwrap();
-                if let Some((_, rect)) = tab.floats.iter_mut().find(|(p, _)| *p == r.pane_id) {
-                    // Already floating: `rect` moves or resizes it (REQ-UI-011 mouse drags).
-                    if let Some(new) = &r.rect {
-                        *rect = Rect::from(new);
-                    }
-                    self.layout_changed(st, &tab_id);
-                    return Ok(Response::LayoutFloat(m::Empty {}));
-                }
-                let tree = tab
-                    .tree
-                    .take()
-                    .ok_or_else(|| invalid("tab has no tiled panes"))?;
-                if !tree.contains(&r.pane_id) || tree.panes().len() == 1 {
-                    tab.tree = Some(tree);
-                    return Err(invalid("pane is not tiled, or is the last tiled pane"));
-                }
-                tab.tree = tree.remove(&r.pane_id);
-                let (w, h) = tab.size;
-                let rect = r.rect.as_ref().map(Rect::from).unwrap_or(Rect {
-                    x: w / 6,
-                    y: h / 6,
-                    w: (w * 2 / 3).max(1),
-                    h: (h * 2 / 3).max(1),
-                });
-                tab.floats.push((r.pane_id.clone(), rect));
-                self.layout_changed(st, &tab_id);
-                Response::LayoutFloat(m::Empty {})
-            }
-            Q::LayoutTile(r) => {
-                let tab_id = st.pane(&r.pane_id)?.tab.clone();
-                let tab = st.tabs.get_mut(&tab_id).unwrap();
-                let Some(i) = tab.floats.iter().position(|(p, _)| *p == r.pane_id) else {
-                    return Err(invalid("pane is not floating"));
-                };
-                tab.floats.remove(i);
-                let anchor = tab.tree.as_ref().map(|t| {
-                    if t.contains(&tab.focus) {
-                        tab.focus.clone()
-                    } else {
-                        t.panes()[0].clone()
-                    }
-                });
-                match (tab.tree.as_mut(), anchor) {
-                    (Some(t), Some(a)) => {
-                        t.split(&a, r.pane_id.clone(), SplitDir::H, half(), false);
-                    }
-                    _ => tab.tree = Some(Node::Pane(r.pane_id.clone())),
-                }
-                self.layout_changed(st, &tab_id);
-                Response::LayoutTile(m::Empty {})
-            }
+            Q::LayoutFocus(r) => self.layout_focus(st, r)?,
+            Q::LayoutResize(r) => self.layout_resize(st, r)?,
+            Q::LayoutSwap(r) => self.layout_swap(st, r)?,
+            Q::LayoutEqualize(r) => self.layout_equalize(st, r)?,
+            Q::LayoutRotate(r) => self.layout_rotate(st, r)?,
+            Q::LayoutZoom(r) => self.layout_zoom(st, r)?,
+            Q::LayoutFloat(r) => self.layout_float(st, r)?,
+            Q::LayoutTile(r) => self.layout_tile(st, r)?,
             Q::LayoutSetScheme(r) => {
                 st.tab_mut(&r.tab_id)?.scheme = r.scheme;
                 self.layout_changed(st, &r.tab_id);
                 Response::LayoutSetScheme(m::Empty {})
             }
-            Q::LayoutGet(r) => {
-                let tab = st.tab(&r.tab_id)?;
-                Response::LayoutGet(m::LayoutGetOk {
-                    tree: tab.tree.as_ref().map(Node::to_proto).unwrap_or_default(),
-                    floats: tab.floats_proto(),
-                })
-            }
-            Q::LayoutApply(r) => {
-                let tab = st.tab(&r.tab_id)?;
-                let tree = Node::from_proto(&r.tree).map_err(invalid)?;
-                let floats: Vec<(PaneId, Rect)> = r
-                    .floats
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|f| (f.id.clone(), Rect::from(&f.rect)))
-                    .collect();
-                let mut want: Vec<PaneId> = tree.panes();
-                want.extend(floats.iter().map(|(p, _)| p.clone()));
-                let mut have = tab.panes();
-                want.sort();
-                have.sort();
-                if want != have {
-                    return Err(invalid("the layout must contain exactly the tab's panes"));
-                }
-                let tab = st.tabs.get_mut(&r.tab_id).unwrap();
-                tab.tree = Some(tree);
-                tab.floats = floats;
-                self.layout_changed(st, &r.tab_id);
-                Response::LayoutApply(m::Empty {})
-            }
-            Q::PaneResize(r) => {
-                let tab_id = st.pane(&r.pane_id)?.tab.clone();
-                let tab = st.tabs.get_mut(&tab_id).unwrap();
-                let Some((_, rect)) = tab.floats.iter_mut().find(|(p, _)| *p == r.pane_id) else {
-                    return Err(invalid(
-                        "only floating panes are resized directly; tiled panes follow the layout",
-                    ));
-                };
-                rect.w = r.cols.max(1);
-                rect.h = r.rows.max(1);
-                self.layout_changed(st, &tab_id);
-                Response::PaneResize(m::Empty {})
-            }
-            Q::PaneSignal(r) => {
-                let pane = st.pane(&r.pane_id)?;
-                let sig = match r.sig {
-                    m::Signal::Sigint => Signal::SIGINT,
-                    m::Signal::Sigterm => Signal::SIGTERM,
-                    m::Signal::Sigkill => Signal::SIGKILL,
-                    m::Signal::Sighup => Signal::SIGHUP,
-                    m::Signal::Sigwinch => Signal::SIGWINCH,
-                };
-                // Signals go to the foreground process group, like a key typed at the terminal.
-                let group = pty::foreground(pane.master.as_ref()).unwrap_or(pane.pid);
-                pty::signal_group(group, sig)
-                    .map_err(|e| (m::ErrorCode::Internal, e.to_string()))?;
-                Response::PaneSignal(m::Empty {})
-            }
+            Q::LayoutGet(r) => self.layout_get(st, r)?,
+            Q::LayoutApply(r) => self.layout_apply(st, r)?,
+            Q::PaneResize(r) => self.pane_resize(st, r)?,
+            Q::PaneSignal(r) => self.pane_signal(st, r)?,
             Q::PaneInfo(r) => {
                 let session = st.session_of_pane(&r.pane_id).unwrap_or_default();
                 Response::PaneInfo(st.pane(&r.pane_id)?.info(&session))
             }
-            Q::PaneSetMeta(r) => {
-                let scope = st.pane_scope(&r.pane_id);
-                let pane = st
-                    .panes
-                    .get_mut(&r.pane_id)
-                    .ok_or_else(|| not_found("pane"))?;
-                let set = r.set.unwrap_or_default();
-                let unset = r.unset.unwrap_or_default();
-                for k in &unset {
-                    pane.meta.remove(k);
-                }
-                pane.meta.extend(set.clone());
-                self.emit(
-                    m::PaneMetaChanged {
-                        pane_id: r.pane_id,
-                        set,
-                        unset,
-                        ..Default::default()
-                    },
-                    scope,
-                );
-                Response::PaneSetMeta(m::Empty {})
-            }
-            Q::PaneMark(r) => {
-                let mark = r
-                    .mark
-                    .chars()
-                    .next()
-                    .filter(|c| c.is_ascii_lowercase() && r.mark.len() == 1)
-                    .ok_or_else(|| invalid("mark must be a-z"))?;
-                let session = st
-                    .session_of_pane(&r.pane_id)
-                    .ok_or_else(|| not_found("pane"))?;
-                let marks = &mut st.sessions.get_mut(&session).unwrap().marks;
-                let clear = r.clear == Some(true);
-                if clear {
-                    // Only this pane's mark goes (ADR-022).
-                    if marks.get(&mark) != Some(&r.pane_id) {
-                        return Err(not_found("mark on this pane"));
-                    }
-                    marks.remove(&mark);
-                } else {
-                    marks.insert(mark, r.pane_id.clone());
-                }
-                let scope = st.pane_scope(&r.pane_id);
-                self.emit(
-                    m::PaneMarked {
-                        pane_id: r.pane_id,
-                        mark: r.mark,
-                        cleared: clear.then_some(true),
-                        ..Default::default()
-                    },
-                    scope,
-                );
-                Response::PaneMark(m::Empty {})
-            }
-            Q::PaneRespawn(r) => {
-                let pane = st
-                    .panes
-                    .get_mut(&r.pane_id)
-                    .ok_or_else(|| not_found("pane"))?;
-                Self::kill_pane(pane);
-                if r.cmd.is_some() {
-                    pane.cmd = r.cmd;
-                }
-                pane.restored = false;
-                let tab_id = pane.tab.clone();
-                self.start_process(st, &r.pane_id)?;
-                self.emit(
-                    m::PaneSpawned {
-                        pane_id: r.pane_id.clone(),
-                        tab_id,
-                        ..Default::default()
-                    },
-                    st.pane_scope(&r.pane_id),
-                );
-                Response::PaneRespawn(m::Empty {})
-            }
-            Q::FrameSubscribe(r) => {
-                let v = st.view_mut(&r.view_id)?;
-                if v.conn != conn.id {
-                    return Err((
-                        m::ErrorCode::Denied,
-                        "view belongs to another connection".into(),
-                    ));
-                }
-                v.frames.subscribed = true;
-                v.frames.need_full = true;
-                v.frames.unacked = None;
-                v.frames.wake.notify_one();
-                Response::FrameSubscribe(m::Empty {})
-            }
-            Q::FrameAck(r) => {
-                let v = st.view_mut(&r.view_id)?;
-                if v.frames.unacked == Some(r.frame_seq) {
-                    v.frames.unacked = None;
-                    v.frames.wake.notify_one();
-                    // REQ-LOG-005/006: how long the client took; a slow one had frames
-                    // coalesced meanwhile (REQ-VT-004).
-                    if let Some(sent) = v.frames.sent_at.take() {
-                        let took = sent.elapsed();
-                        femux_log::time("frame.ack", took);
-                        if took >= Duration::from_secs(1) {
-                            femux_log::warn("daemon.frames", "client.lagging")
-                                .view(&r.view_id)
-                                .msg(format!(
-                                    "frame {} acked after {:.1} s",
-                                    r.frame_seq,
-                                    took.as_secs_f64()
-                                ))
-                                .field("frame_seq", r.frame_seq)
-                                .field("ack_ms", took.as_millis() as u64)
-                                .emit();
-                        }
-                    }
-                }
-                Response::FrameAck(m::Empty {})
-            }
+            Q::PaneSetMeta(r) => self.pane_set_meta(st, r)?,
+            Q::PaneMark(r) => self.pane_mark(st, r)?,
+            Q::PaneRespawn(r) => self.pane_respawn(st, r)?,
+            Q::FrameSubscribe(r) => self.frame_subscribe(st, conn, r)?,
+            Q::FrameAck(r) => self.frame_ack(st, r)?,
             Q::ImageRead(_) | Q::ImageList(_) => unreachable!(),
             Q::PaneInput(_)
             | Q::ScrollbackRead(_)
@@ -1825,48 +1195,8 @@ impl Daemon {
             Q::EventsSubscribe(_) | Q::EventsUnsubscribe(_) => {
                 return Err(invalid("handled by the connection"));
             }
-            Q::NotifyPost(r) => {
-                // Relayed to every subscriber; the pane's session scopes it (ADR-018 #2).
-                let scope = match &r.pane_id {
-                    Some(p) => {
-                        st.pane(p)?;
-                        st.pane_scope(p)
-                    }
-                    None => Scope::default(),
-                };
-                // REQ-NOTIFY-002 needs every attached view, which only the daemon knows.
-                let shown = r.pane_id.as_ref().is_some_and(|p| {
-                    st.views.values().any(|v| {
-                        st.tabs
-                            .get(&v.tab)
-                            .is_some_and(|t| t.visible_rects().iter().any(|(id, _)| id == p))
-                    })
-                });
-                self.emit(
-                    m::NotifyPosted {
-                        pane_id: r.pane_id,
-                        title: r.title,
-                        level: r.level.unwrap_or(m::NotifyLevel::Info),
-                        event: r.event,
-                        shown,
-                        ..Default::default()
-                    },
-                    scope,
-                );
-                Response::NotifyPost(m::Empty {})
-            }
-            Q::PluginPublish(r) => {
-                // Relayed unread to every subscriber (ADR-020).
-                self.emit(
-                    m::PluginData {
-                        plugin: r.plugin,
-                        data: r.data,
-                        ..Default::default()
-                    },
-                    Scope::default(),
-                );
-                Response::PluginPublish(m::Empty {})
-            }
+            Q::NotifyPost(r) => self.notify_post(st, r)?,
+            Q::PluginPublish(r) => self.plugin_publish(r)?,
             Q::ServerInfo(_) => Response::ServerInfo(m::ServerInfoOk {
                 version: env!("CARGO_PKG_VERSION").into(),
                 uptime: self.started.elapsed().as_millis() as u64,
@@ -1874,60 +1204,9 @@ impl Daemon {
                 panes: st.panes.len() as u32,
                 clients: st.conns.len() as u32,
             }),
-            Q::ServerDebug(r) => {
-                // REQ-LOG-003 (ADR-024): set the level when asked, tell every client.
-                if let Some(l) = r.level {
-                    let level = from_proto_level(l);
-                    if femux_log::set_level(level) != Some(level) {
-                        femux_log::info("daemon", "debug.level")
-                            .msg(format!("log level set to {level}"))
-                            .field("level", level.as_str())
-                            .emit();
-                        self.emit(
-                            m::ServerDebugChanged {
-                                level: l,
-                                ..Default::default()
-                            },
-                            Scope::default(),
-                        );
-                    }
-                }
-                Response::ServerDebug(m::ServerDebugOk {
-                    level: to_proto_level(femux_log::level()),
-                    path: femux_log::current_path()
-                        .unwrap_or_else(|| femux_log::path(&self.cfg.name))
-                        .display()
-                        .to_string(),
-                    since: femux_log::level_since(),
-                })
-            }
-            Q::ServerStop(r) => {
-                // REQ-LIFE-001: without restore the panes are SIGHUPed; with it they are left to
-                // the hangup the kernel sends when the daemon's PTY ends close.
-                let restore = self.settings.lock().restore.enabled;
-                self.exit_kills_panes.store(
-                    r.kill_panes || !restore,
-                    std::sync::atomic::Ordering::SeqCst,
-                );
-                st.exit_requested = true;
-                Response::ServerStop(m::Empty {})
-            }
-            Q::ClipboardSet(r) => {
-                // The daemon owns no clipboard: attached clients copy the text to their host
-                // terminal when they see the event (clipboard plugin, 0.2.0). It remembers
-                // the text for panes allowed to read it back (REQ-SEC-002).
-                *self.last_clipboard.lock() = Some(r.text.clone());
-                self.emit(
-                    m::ClipboardChanged {
-                        text: r.text,
-                        source: m::ClipboardSource::Client,
-                        pane_id: None,
-                        ..Default::default()
-                    },
-                    Scope::default(),
-                );
-                Response::ClipboardSet(m::Empty {})
-            }
+            Q::ServerDebug(r) => self.server_debug(r)?,
+            Q::ServerStop(r) => self.server_stop(st, r)?,
+            Q::ClipboardSet(r) => self.clipboard_set(r)?,
             Q::StoreSnapshot(_) | Q::ServerReload(_) => {
                 unreachable!("handled before the state lock")
             }

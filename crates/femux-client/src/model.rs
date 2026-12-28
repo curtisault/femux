@@ -485,6 +485,19 @@ impl Model {
         fx
     }
 
+    /// What a tab's agents need: `blocked` before `error`, or nothing (0.12.0).
+    pub fn tab_needs(&self, t: &Tab) -> Option<&'static str> {
+        let has = |want: &str| {
+            t.panes().iter().any(|p| {
+                self.panes
+                    .get(p)
+                    .and_then(|p| p.meta.get("agent.state"))
+                    .is_some_and(|s| s == want)
+            })
+        };
+        ["blocked", "error"].into_iter().find(|s| has(s))
+    }
+
     fn mark_urgent(&mut self, tab: &str) {
         if tab != self.current
             && let Some(t) = self.tab_mut(tab)
