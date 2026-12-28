@@ -32,6 +32,7 @@ fn settings(process_tier: bool) -> Settings {
         hold_ms: 1500,
         process_tier,
         tick: Duration::from_millis(100),
+        commands: Vec::new(),
     }
 }
 
@@ -323,4 +324,103 @@ async fn agt_003_heuristics_stay_quiet_once_tier_one_spoke() {
         (meta["agent.state"].as_str(), meta["agent.source"].as_str()),
         ("working", "osc")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agt_002_an_agent_that_quits_is_exited_then_idle_and_forgotten() {
+    let mut r = rig(settings(false)).await;
+    let claude = r.claude();
+    r.run(&format!("{} -c 'echo hi; sleep 1'", claude.display()))
+        .await;
+    let meta = r.expect("working", "heuristic").await;
+    assert_eq!(meta["agent.name"], "claude");
+    r.expect("exited", "process").await;
+    r.expect_where("idle", "process", |m| !m.contains_key("agent.name"))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agt_002_an_agent_started_as_the_panes_command_is_tracked() {
+    let mut r = rig(settings(false)).await;
+    let cmd = format!(
+        "{} -c 'echo; echo Do you want to proceed; echo \"❯ 1. Yes\"; echo \"  2. No\"; echo; echo Esc to cancel; read x'",
+        r.claude().display()
+    );
+    let t =
+        r.c.call(m::TabCreate {
+            session: "s".into(),
+            cwd: None,
+            cmd: Some(cmd),
+            title: None,
+            index: None,
+            restore: None,
+        })
+        .await
+        .unwrap();
+    r.pane = t.pane_id;
+    // The menu has a footer under it: the last line alone would read as done.
+    let meta = r.expect("blocked", "heuristic").await;
+    assert_eq!(meta["agent.name"], "claude");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agt_004_output_after_an_answered_hook_question_is_working() {
+    let mut r = rig(settings(false)).await;
+    let claude = r.claude();
+    r.run(&format!(
+        "{} -c 'read x; for i in 1 2 3 4 5 6 7 8 9 10; do echo step $i; sleep 0.3; done'",
+        claude.display()
+    ))
+    .await;
+    r.expect("done", "heuristic").await;
+    r.set(&[("agent.state", "blocked"), ("agent.source", "hook")])
+        .await;
+    r.expect("blocked", "hook").await;
+    r.run("y").await;
+    r.expect("working", "heuristic").await;
+}
+
+/// A state from before the plugin started (the daemon restarted) is about a process that is
+/// gone; the agent's session id stays, to resume it.
+#[tokio::test(flavor = "multi_thread")]
+async fn agt_002_a_state_from_before_a_restart_is_forgotten() {
+    let mut r = rig(settings(false)).await;
+    r.task.abort();
+    r.set(&[
+        ("agent.state", "blocked"),
+        ("agent.source", "hook"),
+        ("agent.name", "claude-code"),
+        ("agent.since", "1000"),
+        ("agent.session", "claude-code:abc"),
+    ])
+    .await;
+    let socket = r.h.socket.clone();
+    r.task = tokio::spawn(async move {
+        run_daemon_plugin(&socket, Box::new(Agents::new(settings(false)))).await
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let m = r.meta().await;
+        if !m.contains_key("agent.state") && !m.contains_key("agent.name") {
+            assert_eq!(m["agent.session"], "claude-code:abc");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{m:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Claude Code's native installer links `claude` to a file named after the version, which is
+/// what the kernel calls the process.
+#[tokio::test(flavor = "multi_thread")]
+async fn agt_002_a_binary_named_after_its_version_goes_by_its_link() {
+    let mut r = rig(settings(false)).await;
+    let link = r.claude();
+    let file = r.bin.path().join("2.1.357");
+    std::fs::rename(&link, &file).unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    r.run(&format!("{} -c 'echo hi; sleep 3'", link.display()))
+        .await;
+    let meta = r.expect("working", "heuristic").await;
+    assert_eq!(meta["agent.name"], "claude");
 }

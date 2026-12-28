@@ -262,3 +262,10 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-CLI-001 (`keys` knows plugin keys and `prefix z`) | femux-cli `cli::cli_001_every_subcommand_has_json` | pass |
 | REQ-UI-040, REQ-UI-041 (navigators open where you are) | femux-client `ui_nav::ui_040_navigators_open_on_the_attached_session_and_pane` | pass |
 | REQ-UI-043 (the palette scrolls) | femux-client `ui_overlays::ui_043_palette_scrolls_with_the_selection` | pass |
+
+## 0.12.0
+
+| Requirement | Tests | Status |
+| --- | --- | --- |
+| REQ-AGT-002, REQ-PTY-002 (agents by link name, script, pane command and config; exit on every platform; no state from before a restart) | femux-plugin-agents `detect::agt_002_a_binary_named_after_its_version_goes_by_its_link`, `detect::agt_002_an_agent_started_as_the_panes_command_is_tracked`, `detect::agt_002_an_agent_that_quits_is_exited_then_idle_and_forgotten`, `detect::agt_002_a_state_from_before_a_restart_is_forgotten`, `detect::tests::agt_002_agents_are_found_behind_interpreters_and_in_commands` | pass |
+| REQ-AGT-003, REQ-AGT-004 (menus with a footer, closing questions, an answered hook question) | femux-plugin-agents `detect::tests::agt_003_only_an_open_question_is_a_question`, `detect::agt_004_output_after_an_answered_hook_question_is_working` | pass |

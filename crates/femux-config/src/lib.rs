@@ -231,6 +231,7 @@ section!(Agents {
     enabled: bool = true,
     blocked_after_ms: u64 = 1500,
     hold_ms: u64 = 5000,
+    commands: Vec<String> = Vec::new(),
 });
 
 section!(Debug {

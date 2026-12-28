@@ -52,6 +52,7 @@ name = "terminal"             # terminal | <bundled name> | path to json
 enabled = true
 blocked_after_ms = 1500
 hold_ms = 5000
+commands = []                 # more commands to treat as agents, such as a wrapper script
 
 [notify]
 agent_done = { sound = "bell", desktop = true, only_when_hidden = true }

@@ -138,9 +138,80 @@ pub fn signal_group(pgid: u32, sig: Signal) -> io::Result<()> {
     killpg(Pid::from_raw(pgid as i32), sig).map_err(io::Error::from)
 }
 
-/// Command name of `pid`.
-#[cfg(target_os = "linux")]
+/// Command name of `pid`. A program installed as a file named after its version (`2.1.357`,
+/// started through a link) goes by the name it was started with (REQ-PTY-002, 0.12.0).
 pub fn proc_name(pid: u32) -> Option<String> {
+    let name = kernel_name(pid)?;
+    if !is_version(&name) {
+        return Some(name);
+    }
+    let started_as = argv0(pid).and_then(|a| {
+        let base = a.rsplit('/').next()?.trim_start_matches('-').to_owned();
+        (!base.is_empty()).then_some(base)
+    });
+    Some(started_as.unwrap_or(name))
+}
+
+/// Digits and dots, with at least one of each: `2.1.357`.
+fn is_version(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_digit())
+        && s.contains('.')
+        && s.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+/// The first argument `pid` was started with.
+#[cfg(target_os = "linux")]
+fn argv0(pid: u32) -> Option<String> {
+    let b = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let first = b.split(|c| *c == 0).next()?;
+    Some(String::from_utf8_lossy(first).into_owned())
+}
+
+/// The first argument `pid` was started with, from `KERN_PROCARGS2`: the argument count, the
+/// executable's path, NUL padding, then the arguments.
+#[cfg(target_os = "macos")]
+fn argv0(pid: u32) -> Option<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32];
+    let mut len = 0usize;
+    // SAFETY: a null buffer asks for the size only.
+    let r = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if r != 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: buf is valid for the length passed, and the call updates it to what it wrote.
+    let r = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if r != 0 {
+        return None;
+    }
+    let rest = buf.get(4..len)?;
+    let path_end = rest.iter().position(|c| *c == 0)?;
+    let args = &rest[path_end..];
+    let args = &args[args.iter().position(|c| *c != 0)?..];
+    let end = args.iter().position(|c| *c == 0).unwrap_or(args.len());
+    Some(String::from_utf8_lossy(&args[..end]).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn kernel_name(pid: u32) -> Option<String> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     Some(s.trim_end().to_owned())
 }
@@ -153,9 +224,9 @@ pub fn proc_cwd(pid: u32) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Command name of `pid`. macOS: best effort via libproc.
+/// macOS: best effort via libproc.
 #[cfg(target_os = "macos")]
-pub fn proc_name(pid: u32) -> Option<String> {
+fn kernel_name(pid: u32) -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: buf is valid for its length.
     let n = unsafe { libc::proc_name(pid as i32, buf.as_mut_ptr() as *mut _, buf.len() as u32) };
