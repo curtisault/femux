@@ -1,7 +1,9 @@
 name: ci
 
 on:
+  # A branch is checked through its pull request; running on its pushes too tests each commit twice.
   push:
+    branches: [main]
   pull_request:
 
 jobs:
