@@ -499,6 +499,7 @@ Note: `]` pastes the newest server clipboard text the client has seen (its own y
   Note (0.11.3): from inside a linked worktree the repository root is the main worktree, so worktrees sit side by side and never nest. `femux git rm` refuses, `--force` or not, a worktree that holds another one (0.11.2 and older could nest them), since git would delete both.
   Note (0.8.0): `broadcast`: `prefix B` (or the `broadcast` action) toggles the tab's `broadcast` flag (`tab.set`); while it is on, keys and pastes typed into any pane go to every tiled and floating pane of the tab, mouse input does not, and borders take the warning color. `femux broadcast on|off [tab]` sets it, defaulting to the tab of `$FEMUX_PANE`.
   Note (0.8.0): `recorder`: `prefix R` (or the `record` action) toggles the pane metadata `recorder.on`; the daemon-side plugin then subscribes to `pane.output` for that pane and writes an asciinema v2 cast to `<state dir>/recordings/femux-<unix time>-<pane>.cast`, naming it in `recorder.file` while recording and `recorder.last` after. The cast's size is the pane's at the start. `femux record [pane] [file] [--duration s]` records in the foreground until interrupted or the duration ends.
+  Note (0.12.0): `femux git tab <branch> -- <command> [args]` types the command, quoted, at the new tab's shell, so one line starts an agent in a worktree of its own (`femux git tab fix -- claude "…"`) and the tab stays when it ends. A branch whose tab is open already is refused, since its shell may be busy.
 
 ---
 

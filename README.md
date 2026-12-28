@@ -108,6 +108,13 @@ femux pane wait -p api:1.1 --for "test result" --timeout 600  # or --quiet 5, or
 femux pane send -p api:1.1 --key ctrl+c
 ```
 
+An agent can work on a branch of its own: this makes the branch, a git worktree for it and a tab
+there, and starts the agent in it.
+
+```sh
+femux git tab fix-login -- claude "fix the login redirect"
+```
+
 `[notify]` in the config plays a sound, shows a desktop notification or calls a webhook
 when an agent finishes, blocks or fails. `femux notify test` tries the actions out.
 

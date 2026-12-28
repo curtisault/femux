@@ -492,6 +492,40 @@ pub fn type_into(pane: &str, text: &str, enter: bool) -> Request {
     .into()
 }
 
+/// Waits, at most 2 s, for a new pane's shell to print something: its prompt, most likely. A
+/// line typed earlier still arrives, but shows twice.
+pub fn shell_ready(core: &mut dyn CliCore, pane: &str) {
+    let ask = || m::PaneInfo {
+        pane_id: pane.to_owned(),
+    };
+    for _ in 0..40 {
+        match core.request(ask().into()) {
+            Ok(Response::PaneInfo(i)) if i.last_output == 0 => {}
+            _ => return,
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `args` as one command line a shell splits back into them.
+pub fn shell_line(args: &[String]) -> String {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./=:,@%+".contains(&b))
+    };
+    args.iter()
+        .map(|a| {
+            if plain(a) {
+                a.clone()
+            } else {
+                format!("'{}'", a.replace('\'', r"'\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub trait CliPlugin: Send {
     fn name(&self) -> &'static str;
     fn commands(&self) -> Vec<CliCommand>;
@@ -663,6 +697,16 @@ pub async fn run_daemon_plugin(
 #[cfg(test)]
 mod address_tests {
     use super::*;
+
+    #[test]
+    fn shell_line_quotes_only_what_a_shell_would_split() {
+        let l = |a: &[&str]| shell_line(&a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(l(&["claude", "--model=x"]), "claude --model=x");
+        assert_eq!(
+            l(&["claude", "it's $HOME", ""]),
+            r"claude 'it'\''s $HOME' ''"
+        );
+    }
 
     #[test]
     fn cli_004_addresses_name_a_pane_by_session_tab_and_number() {
