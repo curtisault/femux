@@ -36,7 +36,7 @@ mise exec -- cargo clippy --workspace --all-targets -- -D warnings
 ```sh
 mise run ci        # what CI runs: format check, clippy -D warnings, all tests
 mise run release   # release build of the femux binary
-mise run install   # release build copied to ~/.local/bin (re-signed on macOS)
+mise run install   # release build copied to ~/.local/bin (re-signed on macOS), then cargo clean
 ```
 
 The others are `build`, `test`, `lint`, `fmt`, `fmt-check`, `bench` and `clean`.

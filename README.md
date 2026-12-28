@@ -38,7 +38,8 @@ mise exec -- cargo build --release
 ```
 
 The first build downloads the pinned Ghostty source and takes a few minutes. The binary is
-`target/release/femux`; `mise run install` builds it and copies it to `~/.local/bin`.
+`target/release/femux`; `mise run install` builds it, copies it to `~/.local/bin`
+and then runs `cargo clean`.
 [CONTRIBUTING.md](CONTRIBUTING.md) covers the other tasks and building without mise.
 
 ## Quick start

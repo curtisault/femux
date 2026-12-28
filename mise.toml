@@ -13,8 +13,9 @@ description = "Release build of the femux binary"
 run = "cargo build --release -p femux-cli"
 
 [tasks.install]
-description = "Install the release binary to ~/.local/bin"
+description = "Install the release binary to ~/.local/bin, then remove build artifacts"
 depends = ["release"]
+depends_post = ["clean"]
 run = [
   "mkdir -p ~/.local/bin",
   "cp target/release/femux ~/.local/bin/femux",
