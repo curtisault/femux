@@ -282,3 +282,33 @@ async fn ui_040_a_refused_rename_or_new_session_says_so() {
     let said = d.app.message.clone().unwrap_or_default();
     assert!(said.contains("exists"), "{said:?}");
 }
+
+/// The navigators open on where you are, not on the first row, and stay where you move.
+#[tokio::test(flavor = "multi_thread")]
+async fn ui_040_navigators_open_on_the_attached_session_and_pane() {
+    let mut d = Drive::with(ClientConfig::default(), vec![], 120, 30).await;
+    let pane = d.pane.clone();
+    d.wait_pane_text(&pane, "$").await;
+    // Listed before "s".
+    d.obs.new_session("a").await;
+    let selected = |d: &Drive| {
+        let Overlay::Navigator(nav) = &d.app.overlay else {
+            panic!("{:?}", d.app.overlay)
+        };
+        nav_rows(d)[nav.selected].clone()
+    };
+    d.press_all(&["ctrl+space", "s"]).await;
+    pump(&mut d).await;
+    assert_eq!(nav_rows(&d)[0], NavTarget::Session("a".into()));
+    assert_eq!(selected(&d), NavTarget::Session("s".into()));
+    d.press("k").await;
+    pump(&mut d).await;
+    assert_eq!(selected(&d), NavTarget::Session("a".into()));
+    d.press_all(&["q", "ctrl+space", "w"]).await;
+    pump(&mut d).await;
+    assert!(
+        matches!(selected(&d), NavTarget::Pane { pane: p, .. } if p == pane),
+        "{:?}",
+        selected(&d)
+    );
+}

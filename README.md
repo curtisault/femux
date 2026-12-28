@@ -93,10 +93,11 @@ then to output heuristics. `ctrl+space i` opens the inbox of blocked, failed and
 agents across sessions; `y` or `n` answers the selected one. From scripts:
 
 ```sh
-femux agent list
-femux agent wait %3 --until done --timeout 600
-femux agent prompt %3 "run the tests" --wait
-femux agent explain %3    # why femux thinks the agent is in that state
+femux agent list             # each agent's pane id and state
+PANE=$(femux --json agent list | jq -r '.agents[0].pane_id')
+femux agent wait "$PANE" --until done --timeout 600
+femux agent prompt "$PANE" "run the tests" --wait
+femux agent explain "$PANE"  # why femux thinks the agent is in that state
 ```
 
 `[notify]` in the config plays a sound, shows a desktop notification or calls a webhook

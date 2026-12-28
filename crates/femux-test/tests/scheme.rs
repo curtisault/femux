@@ -173,5 +173,5 @@ async fn layout_config_sets_the_scheme_and_gaps() {
         rect_of(c, &a) == Some((0, 0, 40, 25))
     })
     .await;
-    assert_eq!(h.daemon().settings.lock().unwrap().gaps, 0);
+    assert_eq!(h.daemon().settings.lock().gaps, 0);
 }

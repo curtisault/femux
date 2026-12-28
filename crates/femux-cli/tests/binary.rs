@@ -236,3 +236,33 @@ fn pty_006_an_environment_that_is_not_utf8_starts_panes() {
     env.run(&["new", "b"]);
     assert!(env.run(&["ls"]).contains("a:"));
 }
+
+/// A daemon that cannot start: the command says why, at once, and names the log.
+#[test]
+fn arch_004_a_daemon_that_cannot_start_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let locked = env.dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o500)).unwrap();
+    let t = std::time::Instant::now();
+    let out = std::process::Command::new(common::FEMUX)
+        .args([
+            "--socket",
+            locked.join("run/x.sock").to_str().unwrap(),
+            "daemon",
+        ])
+        .env("HOME", env.dir.path())
+        .env("XDG_CONFIG_HOME", env.dir.path().join("config"))
+        .env("XDG_STATE_HOME", env.dir.path().join("state"))
+        .env_remove("FEMUX_CONFIG")
+        .output()
+        .unwrap();
+    let took = t.elapsed();
+    std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o700)).unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success());
+    assert!(err.contains("Permission denied"), "{err}");
+    assert!(err.contains("default.jsonl"), "{err}");
+    assert!(took < Duration::from_secs(4), "{took:?}");
+}

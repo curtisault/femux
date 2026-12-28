@@ -4,9 +4,11 @@
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::io::Write;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use crate::sync::Mutex;
 
 use base64::Engine;
 use femux_proto::Response;
@@ -72,7 +74,7 @@ const SHM_GRACE: Duration = Duration::from_secs(30);
 
 impl Shared {
     fn compressed(&self, key: ZKey, raw: impl FnOnce() -> Option<Vec<u8>>) -> Option<Arc<Vec<u8>>> {
-        let mut cache = self.zlib.lock().unwrap();
+        let mut cache = self.zlib.lock();
         if let Some((_, z)) = cache.iter().find(|(k, _)| *k == key) {
             return Some(z.clone());
         }
@@ -95,7 +97,7 @@ impl Shared {
             N.fetch_add(1, Ordering::Relaxed)
         );
         write_shm(&name, bytes)?;
-        let mut given = self.shm.lock().unwrap();
+        let mut given = self.shm.lock();
         let now = Instant::now();
         while given
             .front()
@@ -112,7 +114,7 @@ impl Shared {
 impl Drop for Shared {
     /// Objects no host read before the daemon stopped.
     fn drop(&mut self) {
-        for (name, _) in self.shm.get_mut().unwrap().drain(..) {
+        for (name, _) in self.shm.lock().drain(..) {
             unlink_shm(&name);
         }
     }

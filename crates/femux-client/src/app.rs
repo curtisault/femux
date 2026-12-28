@@ -1215,6 +1215,7 @@ impl App {
             (Pending::DirList, Response::SessionList(l)) => {
                 let names: Vec<String> = l.sessions.iter().map(|s| s.name.clone()).collect();
                 self.dir.on_list(l.sessions);
+                self.nav_to_current();
                 for name in names {
                     self.send(
                         m::SessionTabs { name: name.clone() },
@@ -1229,6 +1230,7 @@ impl App {
                     .flat_map(crate::nav::DirSession::tab_panes)
                     .collect();
                 self.dir.on_tabs(&session, t.tabs);
+                self.nav_to_current();
                 for p in panes {
                     self.send(
                         m::PaneInfo { pane_id: p },
@@ -1663,8 +1665,8 @@ impl App {
                 } else {
                     crate::nav::NavKind::Panes
                 };
-                self.overlay =
-                    Overlay::Navigator(crate::nav::NavState::new(kind, &self.model.session));
+                self.overlay = Overlay::Navigator(crate::nav::NavState::new(kind));
+                self.nav_to_current();
                 self.refresh_dir();
             }
             Action::NewSession => {
@@ -2042,6 +2044,28 @@ impl App {
         self.send(m::SessionList {}, Pending::DirList);
     }
 
+    /// Puts an untouched navigator's selection on where the client is (REQ-UI-040, 0.11.4).
+    fn nav_to_current(&mut self) {
+        let focused = self.model.focused_id();
+        let Overlay::Navigator(nav) = &mut self.overlay else {
+            return;
+        };
+        if !nav.at_current {
+            return;
+        }
+        let here = |t: &NavTarget| match (nav.kind, t) {
+            (crate::nav::NavKind::Sessions, NavTarget::Session(s)) => *s == self.model.session,
+            (crate::nav::NavKind::Panes, NavTarget::Pane { pane, .. }) => {
+                focused.as_ref() == Some(pane)
+            }
+            _ => false,
+        };
+        let rows = crate::nav::rows(nav, &self.dir, &self.model.session);
+        if let Some(i) = rows.iter().position(|r| here(&r.target)) {
+            nav.selected = i;
+        }
+    }
+
     fn back_to_navigator(&mut self) {
         if let Some(nav) = self.return_to.take() {
             self.overlay = Overlay::Navigator(nav);
@@ -2123,6 +2147,7 @@ impl App {
 
     fn navigator_key(&mut self, mut nav: crate::nav::NavState, k: &m::KeyEvent, chord: &Chord) {
         let rows = crate::nav::rows(&nav, &self.dir, &self.model.session);
+        nav.at_current = false;
         if nav.filtering {
             match chord.key.as_str() {
                 "escape" | "enter" => nav.filtering = false,

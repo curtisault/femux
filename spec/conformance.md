@@ -251,3 +251,14 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-UI-040 (refused names are reported; the client stays on its session) | femux-client `ui_nav::ui_040_a_refused_rename_or_new_session_says_so` | pass |
 | REQ-STORE-004 (a partial restore keeps a copy; an unopenable store is logged) | femux-test `store::store_004_a_partial_restore_keeps_a_copy_of_the_store`; femux-cli `logging::store_001_a_store_that_cannot_be_opened_is_logged` | pass |
 | REQ-UI-044, REQ-UI-042 (0.11.3: answers fit the question on screen; `n` never confirms a menu) | femux-client `inbox::tests::ui_044_answers_fit_what_the_screen_asks`, `ui_inbox::*`, `ui_panel::ui_042_the_panel_shows_folds_focuses_and_resizes` | pass |
+
+## 0.11.4
+
+| Requirement | Tests | Status |
+| --- | --- | --- |
+| REQ-LIFE-001 (a panic in a background task: still serving, state still saved) | femux-test `session::life_001_a_panic_holding_a_lock_does_not_stop_the_daemon`; femux-daemon `sync::tests::a_task_that_panics_starts_again_until_it_returns`, `daemon::tests::a_panicking_request_fails_alone_and_leaves_the_lock_usable` | pass |
+| REQ-LOG-001, REQ-LOG-007 (big records keep what fits; big snapshots come in parts) | femux-log `tests::log_001_a_big_record_keeps_what_fits`, `tests::log_001_big_records_are_cut_and_the_file_rotates`; femux-cli `logging::log_007_a_big_snapshot_is_written_in_parts` | pass |
+| REQ-ARCH-004 (a daemon that cannot start says why) | femux-cli `binary::arch_004_a_daemon_that_cannot_start_says_why` | pass |
+| REQ-CLI-001 (`keys` knows plugin keys and `prefix z`) | femux-cli `cli::cli_001_every_subcommand_has_json` | pass |
+| REQ-UI-040, REQ-UI-041 (navigators open where you are) | femux-client `ui_nav::ui_040_navigators_open_on_the_attached_session_and_pane` | pass |
+| REQ-UI-043 (the palette scrolls) | femux-client `ui_overlays::ui_043_palette_scrolls_with_the_selection` | pass |
