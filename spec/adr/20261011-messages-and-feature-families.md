@@ -1,6 +1,13 @@
-# ADR-015: Protocol schema 0.1 refinements to the §4.4 catalog
+---
+status: accepted
+date: 2026-10-11
+release: 0.1.0
+requirements: [PROTO-010, PROTO-011, PROTO-020, SESS-002, VIEW-002, QRY-002]
+superseded-by: null
+cited-as: ADR-015
+---
 
-Date: 2026-10-11 · Status: accepted · Requirements: PROTO-010, PROTO-011, PROTO-020, SESS-002, VIEW-002, QRY-002
+# Message bodies are maps, and features are message families
 
 `spec/protocol/*.json` is the first machine-readable version of the §4.4 catalog. Writing it
 forced the decisions below. Each is the simplest reading that keeps the catalog's intent.

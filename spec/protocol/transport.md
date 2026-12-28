@@ -1,0 +1,10 @@
+# Transport
+
+The socket, SSH attach and framing.
+
+- REQ-PROTO-001: Unix domain socket at `$XDG_RUNTIME_DIR/femux/<server>.sock`; on macOS, `$TMPDIR/femux-<uid>/<server>.sock`. Directory mode 0700, socket mode 0600.
+- REQ-PROTO-002: Peer UID MUST be checked (`SO_PEERCRED` / `LOCAL_PEERCRED`) and connections from other UIDs refused before any message is read.
+  Note: refusal of other UIDs is unit-tested; an integration test would need a second user.
+- REQ-PROTO-003: No TCP listener. Remote attach uses `ssh <host> femux attach --stdio` with the protocol on stdin/stdout, or a socket forwarded by OpenSSH.
+  Note (0.6.0): before it takes over the terminal, `femux attach --host <h>` runs `ssh <dest> true` with `ControlMaster=auto`, `ControlPersist=600` and `ControlPath=/tmp/femux-ssh-<uid>/%C`, so host-key and password prompts appear as they do for plain `ssh`. Every later command uses the same options and so the same master connection: `ssh -T -o ServerAliveInterval=5 -o ServerAliveCountMax=3 <dest> femux attach --stdio` (`$FEMUX_SSH` overrides `ssh`). `<h>` is a name from `hosts.toml` (next to `config.toml`, kept by `femux hosts add|list|rm`) or a raw ssh destination. `--stdio` starts the remote daemon if none runs and copies bytes between stdin/stdout and its socket. A host saved with `--forward` instead runs `femux daemon --ensure` over ssh (start if needed, print the socket), forwards that socket with `ssh -N -L` to a local socket in `$TMPDIR` and connects there. When the link drops, the remote daemon sees an ordinary disconnect and keeps the session; the client says the link is lost and reconnects in the background (1 s, doubling to 30 s) with `BatchMode=yes`, since it owns the terminal (the master connection, while it lasts, spares the prompts), then reattaches the same session. `prefix d` quits meanwhile. The session chip, the side nav and the session navigator name the host.
+- REQ-PROTO-004: Framing is 4-byte big-endian length prefix followed by one MessagePack map. Max frame 16 MiB.

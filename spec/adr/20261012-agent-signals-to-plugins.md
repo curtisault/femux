@@ -1,6 +1,13 @@
-# ADR-019: Protocol schema additions for 0.5.0
+---
+status: accepted
+date: 2026-10-12
+release: 0.5.0
+requirements: [PROTO-010, ARCH-001, AGT-001, AGT-002, NOTIFY-001, NOTIFY-002]
+superseded-by: null
+cited-as: ADR-019
+---
 
-Date: 2026-10-12 · Status: accepted · Requirements: PROTO-010, ARCH-001, AGT-001, AGT-002, NOTIFY-001, NOTIFY-002
+# The daemon reports agent signals, and plugins interpret them
 
 Agent tracking and notifications live in the `agents` and `notify` plugins (REQ-ARCH-001: no agent code in the daemon). The plugins needed four things only the daemon sees. All are additive (REQ-PROTO-012).
 

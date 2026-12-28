@@ -26,7 +26,7 @@ pane (`prefix R`, `femux record`). Dragging with the mouse selects text and copi
 and the cursor takes the shape a program asks for (neovim's insert-mode bar).
 `[clipboard] read_allow` lets named programs read the clipboard back, and
 `[terminal] passthrough = true` passes DCS sequences through to your terminal. The order
-they arrive in is the milestone table in [SPEC §13](spec/SPEC.md#13-milestones-and-branches).
+they arrive in is the milestone table in [Milestones](spec/project/milestones.md).
 
 ## Build
 
@@ -162,8 +162,9 @@ the rotation size and the metrics interval.
 
 - [docs/prefixes.md](docs/prefixes.md) lists every key binding by table, generated from the
   defaults and checked by a test.
-- [spec/SPEC.md](spec/SPEC.md) is the single source of truth: requirements, protocol,
-  bindings and milestones.
+- [spec/](spec/SPEC.md) is the single source of truth: requirements, protocol, bindings and
+  milestones, one file per feature. `SPEC.md` is the map.
+- [spec/adr/](spec/adr/README.md) records the decisions behind it.
 - [spec/ARCHITECTURE.md](spec/ARCHITECTURE.md) explains the design and why it is shaped this way.
 - [spec/protocol/](spec/protocol/) holds the JSON Schema for the client protocol.
 - [CONTRIBUTING.md](CONTRIBUTING.md) covers building, testing and the toolchain.

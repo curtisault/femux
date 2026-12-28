@@ -351,7 +351,7 @@ impl HelpState {
     }
 }
 
-/// Draws the box (`spec/SPEC.md` REQ-UI-045's mock).
+/// Draws the box (`spec/client/help.md` REQ-UI-045's mock).
 pub(crate) fn draw(
     help: &Help,
     st: &HelpState,

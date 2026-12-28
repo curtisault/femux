@@ -1,6 +1,13 @@
-# ADR-023: Protocol schema additions for 0.9.0
+---
+status: accepted
+date: 2026-10-14
+release: 0.9.0
+requirements: [PROTO-010, VT-002, UI-053, SEC-004]
+superseded-by: null
+cited-as: ADR-023
+---
 
-Date: 2026-10-14 · Status: accepted · Requirements: PROTO-010, VT-002, UI-053, SEC-004
+# A pane's cursor, mouse mode and DCS output reach the client
 
 0.9.0 gives clients the pane's cursor style, its mouse mode and, when the user opts in, the DCS sequences its program writes. All changes are additive (REQ-PROTO-012): older clients ignore the new fields and never subscribe to anything new by name.
 

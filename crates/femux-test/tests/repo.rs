@@ -14,6 +14,24 @@ fn read(p: &str) -> String {
     std::fs::read_to_string(root().join(p)).unwrap_or_else(|e| panic!("{p}: {e}"))
 }
 
+/// Every feature spec under `spec/`, joined: one directory per area, one file per feature.
+fn feature_specs() -> String {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root().join("spec"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir() && !p.ends_with("adr") && !p.ends_with("design"))
+        .flat_map(|d| std::fs::read_dir(d).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Dependency names in a manifest's [dependencies] table.
 fn deps(manifest: &str) -> Vec<String> {
     let text = read(manifest);
@@ -188,7 +206,7 @@ fn plug_004_built_in_list_matches_crates_and_milestones() {
             "{name} is versioned {milestone}.0"
         );
     }
-    let spec = read("spec/SPEC.md");
+    let spec = read("spec/plugins/plugin-model.md");
     for (name, milestone) in femux_plugin::BUILT_IN {
         assert!(
             spec.contains(&format!("`{name}` ({milestone})")),
@@ -302,7 +320,7 @@ fn build_003_ci_runs_lint_and_tests() {
 /// REQ-TEST-002: every requirement of a shipped milestone has a passing test in conformance.md.
 #[test]
 fn test_002_every_milestone_requirement_is_mapped() {
-    let spec = read("spec/SPEC.md");
+    let spec = feature_specs();
     // §13, 0.1.0: ARCH-*, PTY-*, VT-001–005, QRY-*, SESS-*, VIEW-*, EVT-*, LIFE-001–002, PROTO-*, BUILD-*.
     // §13, 0.2.0: UI-001–012, UI-020–021, UI-043, UI-050–053, CLI-*, plus PLUG-* (built for its plugins).
     // §13, 0.3.0: STORE-*, CFG-*.

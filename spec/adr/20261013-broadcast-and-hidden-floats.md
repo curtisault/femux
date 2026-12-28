@@ -1,6 +1,13 @@
-# ADR-022: Protocol schema additions for 0.8.0
+---
+status: accepted
+date: 2026-10-13
+release: 0.8.0
+requirements: [PROTO-010, SESS-004, UI-011, ARCH-001]
+superseded-by: null
+cited-as: ADR-022
+---
 
-Date: 2026-10-13 · Status: accepted · Requirements: PROTO-010, SESS-004, UI-011, ARCH-001
+# Broadcast and hidden floats are tab state in the daemon
 
 0.8.0 adds a marks overlay, floating-pane controls and the `broadcast` and `recorder` plugins. All changes are additive (REQ-PROTO-012).
 
