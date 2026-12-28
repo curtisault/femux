@@ -312,7 +312,7 @@ async fn agt_003_heuristics_stay_quiet_once_tier_one_spoke() {
     let mut r = rig(settings(false)).await;
     let claude = r.claude();
     r.run(&format!(
-        "{} -c 'printf \"\\033]7777;state=working\\007\"; echo busy; sleep 2'",
+        "{} -c 'printf \"\\033]7777;state=working\\007\"; echo busy; sleep 2; :'",
         claude.display()
     ))
     .await;
@@ -330,7 +330,8 @@ async fn agt_003_heuristics_stay_quiet_once_tier_one_spoke() {
 async fn agt_002_an_agent_that_quits_is_exited_then_idle_and_forgotten() {
     let mut r = rig(settings(false)).await;
     let claude = r.claude();
-    r.run(&format!("{} -c 'echo hi; sleep 1'", claude.display()))
+    // The `:` keeps the shell there: dash becomes the last command it runs.
+    r.run(&format!("{} -c 'echo hi; sleep 1; :'", claude.display()))
         .await;
     let meta = r.expect("working", "heuristic").await;
     assert_eq!(meta["agent.name"], "claude");
@@ -446,7 +447,8 @@ async fn agt_002_a_binary_named_after_its_version_goes_by_its_link() {
     let file = r.bin.path().join("2.1.357");
     std::fs::rename(&link, &file).unwrap();
     std::os::unix::fs::symlink(&file, &link).unwrap();
-    r.run(&format!("{} -c 'echo hi; sleep 3'", link.display()))
+    // The `:` keeps the shell there: dash becomes the last command it runs.
+    r.run(&format!("{} -c 'echo hi; sleep 3; :'", link.display()))
         .await;
     let meta = r.expect("working", "heuristic").await;
     assert_eq!(meta["agent.name"], "claude");

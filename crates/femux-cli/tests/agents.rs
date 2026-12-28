@@ -206,11 +206,13 @@ fn agt_006_agents_cut_off_by_a_restart_are_resumed() {
         "-p",
         "s:1.1",
         "--for",
-        "^called",
+        "called: ",
         "--timeout",
         "10",
     ]);
-    assert_eq!(hit["line"], "called: --resume cut-off", "{hit}");
+    // A shell still starting prints its prompt after the typed command, before this.
+    let line = hit["line"].as_str().unwrap_or_default();
+    assert!(line.ends_with("called: --resume cut-off"), "{hit}");
     let none = env.json(&["agent", "resume", "--all"]);
     assert_eq!(none["resumed"].as_array().unwrap().len(), 0, "{none}");
     // By name, also the one that had ended.
