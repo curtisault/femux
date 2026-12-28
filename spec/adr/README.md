@@ -35,4 +35,5 @@ date, the requirements it affects and, for protocol changes, the release.
 | [20261012-image-reads](20261012-image-reads.md) | Clients read each image once, in chunks or shared memory | 2026-10-12 | ADR-021 |
 | [20261013-broadcast-and-hidden-floats](20261013-broadcast-and-hidden-floats.md) | Broadcast and hidden floats are tab state in the daemon | 2026-10-13 | ADR-022 |
 | [20261014-cursor-mouse-and-dcs](20261014-cursor-mouse-and-dcs.md) | A pane's cursor, mouse mode and DCS output reach the client | 2026-10-14 | ADR-023 |
+| [20261014-idle-agents-are-done](20261014-idle-agents-are-done.md) | An agent waiting in an event loop is judged by its screen | 2026-10-14 | – |
 | [20261014-daemon-debug-level](20261014-daemon-debug-level.md) | The daemon sets the debug level, and clients follow | 2026-10-14 | ADR-024 |

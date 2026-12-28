@@ -2,21 +2,74 @@
 
 The states an agent can be in, and the tiers of evidence for them.
 
-## State model
+## Goals
 
-`agent.state ∈ {idle, working, blocked, done, error, exited}`, stored in pane metadata as `agent.state`, `agent.source ∈ {hook, osc, process, heuristic}`, `agent.since`, `agent.name`.
+A person running several agents sees which one needs them without looking at each pane. A wrong `blocked` is
+costly: it raises a notification, and answering it types into the agent's prompt. femux therefore trusts what an
+agent reports about itself first, then its process, then its screen
+([20261011-agent-hooks-first](../adr/20261011-agent-hooks-first.md)).
 
-## Detection tiers
+## Concepts
 
-- REQ-AGT-001 (tier 1, authoritative): `femux pane set agent.state=<s>` from agent hooks, and OSC `9;4` progress (0 → idle, 1–3 → working) plus private `OSC 7777;state=<s>`.
-  Note (0.12.0): an agent can report its state before the foreground check notices its process; a tier 1 state up to 2 s old then stands instead of `working`.
-- REQ-AGT-002 (tier 2): from `pane.fg_changed` and process state. Linux: `/proc/<pid>/stat` state and `wchan`; a fg process sleeping in a tty read with no recent output ≥ `agents.blocked_after_ms` (default 1500) → `blocked`. Shell returning to foreground → `exited` then `idle`. macOS: `proc_pidinfo` thread states, best-effort, marked `source=process` with lower confidence.
-  Note: macOS is hook-only: tier 2 is not implemented there (spike §16-3 could not be run; decided 2026-10-11). macOS panes get tier 1 and tier 3 only.
-  Note (0.11.0): an event-loop wait is not a tty read. A Node agent such as Claude Code parks its main thread in `do_epoll_wait` (`poll`, `select` for others) whether it waits for the user's next prompt, for a permission answer or for the network, so reading any such sleep plus `blocked_after_ms` of silence as `blocked` (what tier 2 did until 0.10.0) called every idle agent blocked: on 2026-10-14 the inbox listed two idle Claude Code panes as `blocked` with `waiting 41s`, the tab strip marked them, `[notify] agent_blocked` raised a desktop notification, and `y`/`n` would have typed into their prompts as a new message. From 0.11.0 only a sleep in a tty read (`wchan` containing `tty_read`, or `wait_woken`, where recent kernels report `n_tty_read`'s sleep: aider, a Python `input()`) reads as `blocked` on its own. An agent sleeping in an event-loop wait (`wchan` containing `poll`, `select`, `epoll` or `pipe_read`) with no output for `blocked_after_ms` is waiting for input of some kind, and tier 2 reads the screen once per silence to say which: one of the last eight non-blank rows offering a selected choice (`❯ 1. Yes`, `› 2. No`, `> 1. Allow`) or asking yes/no (`(y/n)`, `[y/N]`, `(yes/no)`, `press enter`) gives `blocked`, anything else `done`, both with `source=process` and evidence quoting the line. Tier 3's other shapes are left out on purpose: a lone `>` or `❯` is the agent's own input prompt, a trailing `?` or `:` is often the end of its answer, and an unselected numbered list is often part of it. Output arriving makes it `working` again and the next silence is read afresh. While tier 2 keeps confirming a state, `agent.evidence` is rewritten at most every 5 s, so `femux agent explain` reports the current silence rather than the first (`no output for 1.5s` after a minute). `femux integration install claude-code` (REQ-AGT-005) is still what makes a Claude Code pane tier 1; without it every state comes from this tier.
-  Note (0.12.0): what the plugin watches and when it lets go. A program whose file is named after its version is called by the name it was started with: Claude Code's installer links `claude` to `versions/2.1.357`, which is what the kernel reported, so without hooks no such pane was recognised. An agent behind `node`, `bun`, `deno` or `python` is found by its script's name, one started as the pane's command (`femux tab new -- claude`, a session file) by that command, and `[agents] commands` names more, such as wrappers. The shell returning gives `exited`, then `idle`, on every platform, and then drops `agent.name`, so the next command in the pane is not taken for the agent. State metadata from before the daemon started is removed; `agent.session` stays.
-- REQ-AGT-003 (tier 3): output heuristics (silence after burst, prompt-like last line) only when tiers 1–2 give nothing; always `source=heuristic`.
-  Note: the agents plugin watches panes whose foreground command is a known agent (`claude`, `codex`, `opencode`, `cursor-agent`, `aider`, `gemini`, `goose`, `amp`, `crush`, `qwen`, `omp`, `pi`) or that carry `agent.name`. Tier 3 runs only where tier 2 does not (macOS, or tier 2 off); silence means no output for `agents.blocked_after_ms`, and a last screen line ending in `?` or `:`, a lone `>`, or containing `(y/n)`, `[y/N]`, `(yes/no)` or `press enter` reads as `blocked`, any other as `done`. A bare `agent.state` written by someone else counts as tier 1 with `source=hook`; the plugin adds `agent.source` and `agent.since` and ignores values that are not states. Every state the plugin accepts also writes `agent.evidence`, the one-line reason `femux agent explain` prints. After `exited`, `idle` follows 1 s later.
-  Note (0.12.0): tier 3 reads the screen the way tier 2 does (the last eight non-blank rows): a selected choice or an open yes/no is `blocked`, anything else `done`. The last line alone took a permission menu with a footer under it for `done` and a closing "Want me to open a PR?" for `blocked`. A yes/no above the last row counts only while nothing follows it. Where tier 2 does not run, output arriving more than `hold_ms` after a hook's `blocked` has tier 3 check the screen, and `working` follows once the question is gone.
-- REQ-AGT-004: Higher tiers override lower tiers; a lower tier MUST NOT override a higher-tier state younger than `agents.hold_ms` (default 5000).
-  Note (0.11.0): the hold protects a fresh higher-tier state for `hold_ms`; it does not let a lower tier win by repetition. Tier 2 re-reads the process every tick while a hook speaks only on events, so until 0.10.0 a hook's `done` turned back into tier 2's `blocked` 5 s later for every idle agent, and installing the hook only hid the REQ-AGT-002 misreading for five seconds. From 0.11.0 a lower tier overrides an older higher-tier state only on a new observation: output since that state was taken, or a new foreground process. A change of the process's own wait is not one, since an idle event loop wakes on its timers. The same quiet process re-read on the next tick is not new, so a hook's `done` or `idle` stands until the agent does something.
-  Note (0.12.0): omp's hooks report the answer to a question as well as the question, and omp animates its screen while it waits, so its hook's `blocked` stands until a hook changes it or the process ends.
+- **State:** one of `idle`, `working`, `blocked` (waits for an answer), `done` (finished its turn), `error`, `exited`.
+- **Agent metadata:** the pane metadata that holds the result.
+
+  | Key | Holds |
+  | --- | --- |
+  | `agent.state` | the state |
+  | `agent.source` | what it rests on: `hook`, `osc`, `process` or `heuristic` |
+  | `agent.since` | when the state began, ms since epoch |
+  | `agent.name` | the agent |
+  | `agent.evidence` | the reason in one line, which `femux agent explain` prints |
+
+- **Tier:** how far a source is trusted.
+
+  | Tier | Sources | Evidence | Runs on |
+  | --- | --- | --- | --- |
+  | 1 | `hook`, `osc` | the agent's own report | every platform |
+  | 2 | `process` | an agent starting or quitting | every platform |
+  | 2 | `process` | what its process waits for | Linux |
+  | 3 | `heuristic` | output, silence and the screen | where tier 2 cannot read the process |
+
+- **Known agent:** `claude`, `codex`, `opencode`, `cursor-agent`, `aider`, `gemini`, `goose`, `amp`, `crush`, `qwen`,
+  `omp`, `pi`, and any command in `[agents] commands`.
+- **Silence:** no output for `agents.blocked_after_ms` (default 1500).
+- **Open question:** what tiers 2 and 3 look for in the last eight non-blank rows of the screen. Either a selected
+  choice (`❯ 1. Yes`, `› 2. No`, `> 1. Allow`), or a yes/no prompt (`(y/n)`, `[y/N]`, `(yes/no)`, `press enter`). Above
+  the last row, a yes/no prompt counts only while nothing follows it. A lone `>` or `❯`, a closing `?` or `:`, and an
+  unselected list are not open questions.
+
+## Behavior
+
+- REQ-AGT-001 (tier 1): An agent's own report sets its state: `agent.state` set by a hook or `femux pane set`, OSC `9;4` progress (0 → `idle`, 1–3 → `working`), or the private `OSC 7777;state=<s>`.
+  - A bare `agent.state` counts as `source=hook`; femux adds `agent.source` and `agent.since`. A value that is not a state is ignored.
+  - A report can arrive before femux notices the agent's process. One up to 2 s old then stands, instead of the `working` that a new agent starts with.
+- REQ-AGT-002 (tier 2): femux recognises a known agent in a pane and follows its process from start to exit.
+  - **Recognition:** by its foreground command, under the name it was started with (`claude` links to a file named after its version); behind `node`, `bun`, `deno` or `python`, by the script's name; or by the command the pane was started with (`femux tab new -- claude`). A pane that carries `agent.name` is followed too.
+  - **Start and exit:** an agent that starts is `working`. When the shell is back in the foreground it is `exited`, 1 s later `idle`, and `agent.name` is dropped, so the next command is not taken for the agent.
+  - **While it runs (Linux only):** from `/proc/<pid>/stat` and `wchan`:
+
+    | Process | State |
+    | --- | --- |
+    | Running, or output within the silence limit | `working` |
+    | Silent, asleep in a terminal read (`tty_read`, `wait_woken`) | `blocked` |
+    | Silent, asleep in an event loop (`poll`, `select`, `epoll`, `pipe_read`), open question on screen | `blocked` |
+    | Silent, asleep in an event loop, no open question | `done` |
+    | Silent, asleep in anything else | `working` |
+
+    The screen is read once per silence. While the state holds, `agent.evidence` is refreshed at most every 5 s. Why the screen decides: [20261014-idle-agents-are-done](../adr/20261014-idle-agents-are-done.md).
+  - **After a daemon restart:** agent metadata from before it is removed, except `agent.session` (REQ-AGT-006).
+- REQ-AGT-003 (tier 3): Where tier 2 cannot read the agent's process (macOS, or a shell that stays in the foreground while it runs the agent), and no report has come from the agent, output means `working`. A silence after output means `blocked` with an open question on screen, else `done`.
+  - Once an agent has reported, tier 3 stays quiet, with one exception: when output arrives `agents.hold_ms` or more after a reported `blocked`, it reads the screen, and the state is `working` if the question is gone.
+- REQ-AGT-004: A higher tier always overrides a lower one. A lower tier overrides a higher one only when that state is at least `agents.hold_ms` old (default 5000) and the pane has changed since: new output, or a new foreground process.
+  - Reading the same quiet process again is not a change, so a reported `done` stands until the agent does something.
+  - An agent starting or quitting ends the protection at once.
+  - omp also reports when a question is answered, and animates its screen while it waits. Its reported `blocked` stands until it reports again or its process ends.
+
+## Acceptance criteria
+
+- Claude Code sits at its prompt on Linux without hooks → after 1.5 s of silence it is `done`, not `blocked`.
+- The same pane shows a menu with `❯ 1. Yes` and a footer below it → `blocked`, and the evidence quotes the menu line.
+- An agent's last line is "Want me to open a PR?" → `done`.
+- A hook reports `done`, and nothing happens for a minute → still `done`, with `source=hook`.
+- An agent quits → `exited`, then `idle` 1 s later; a `vim` started in that pane has no agent state of its own.

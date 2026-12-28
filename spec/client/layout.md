@@ -2,9 +2,17 @@
 
 Schemes, floats, layout templates and pane headers.
 
-- REQ-UI-010: BSP with preselection (`prefix` then `shift+h/j/k/l` chooses where the next split goes), master-stack and scrolling schemes selectable per tab.
-  Note: `shift+h/j/k/l` are the resize keys in the §5.1 table, so preselection is `prefix ctrl+h/j/k/l` (actions `preselect left|down|up|right`); the choice shows in the status line and applies to the next split. Schemes are palette actions `scheme bsp|master|scroll` (`layout.set_scheme`).
-  Note (0.6.1): `[layout] scheme` is the scheme new tabs start in. `[layout] gaps = n` widens every separator between tiled panes to `1 + 2n` cells with the border down the middle, falling back to one cell where a split is too small for it; the outer edge gets no margin. `femux reload` re-applies gaps to open tabs; the scheme applies to tabs created afterwards.
+- REQ-UI-010: Each tab arranges its tiled panes by one of three schemes, set with the palette actions `scheme bsp|master|scroll` (`layout.set_scheme`).
+
+  | Scheme | Arrangement |
+  | --- | --- |
+  | `bsp` | the split tree as the user made it |
+  | `master` | the first pane takes the left half, the others stack on the right at equal heights |
+  | `scroll` | a strip of equally wide panes, two in view, that follows the focused pane |
+
+  - **Preselection:** `prefix ctrl+h/j/k/l` (`preselect left|down|up|right`) chooses the side the next split goes to; the status line shows the choice.
+  - **New tabs** start in `[layout] scheme`. `femux reload` applies a change to tabs created afterwards.
+  - **Gaps:** `[layout] gaps = n` makes every separator `1 + 2n` cells wide with the border down the middle, or one cell where a split is too small for that. The outer edge gets no margin. `femux reload` applies it to open tabs.
 - REQ-UI-011: Floating panes render above tiles; mouse drag moves and resizes them.
   Note: dragging a float's top border moves it, dragging its bottom-right corner resizes it; both send `layout.float` with the new rect (ADR-016 #5).
   Note (0.8.0): `prefix F` opens a scratch float (a new shell in the tab's directory, floated and focused) when the tab has none, and otherwise hides or shows the tab's floats (`tab.set floats_hidden`): hidden floats keep running, leave the screen and give up focus. `prefix o`/`O` focus the next/previous float, showing hidden ones (`g`/`G` until 0.8.1, when `o` was read as "other float" to match the `n`/`N` shape). A float's border carries its pane's title.

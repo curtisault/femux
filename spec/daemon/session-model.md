@@ -3,9 +3,10 @@
 Sessions, tabs, the layout tree, marks and zoom.
 
 - REQ-SESS-001: Hierarchy is server → sessions → tabs → layout tree → panes. A session has a name (unique per server), root dir, creation time.
-- REQ-SESS-002: Layout tree nodes are `split{dir, ratio, children}`, `pane{id}`, `float{id, rect}`. Ratios are rationals in [0,1].
-  Note: floats are listed beside the tiled tree in the tab's `floats`, not as tree nodes; splits are binary with `ratio = {num, den}` (ADR-015 #6, #7).
-  Note: a split gives its first child `ratio` of the space left after a one-cell separator, so panes never overlap and clients draw borders in the gaps. A pane closes when its process exits; an empty tab or session closes with it.
+- REQ-SESS-002: A tab's tiled panes form a binary tree whose nodes are `split{dir, ratio, children}` with exactly two children, and `pane{id}`. `ratio = {num, den}` is a rational in [0,1]: the first child's share of the space left after the separator. Floating panes are not in the tree; the tab lists them in `floats` as `{id, rect}`.
+  - Panes never overlap. The separator is one cell wide, or wider with `[layout] gaps` (REQ-UI-010), and clients draw borders in it.
+  - A pane closes when its process exits; an empty tab or session closes with it.
+  - Decided in [20261011-messages-and-feature-families](../adr/20261011-messages-and-feature-families.md), rows 6 and 7.
 - REQ-SESS-003: Every mutation MUST emit exactly one event (§4.6) after the mutation is applied.
   Note: a request that performs several mutations emits one event per mutation (e.g. `layout.split` emits `pane.spawned`, `layout.changed`, `layout.focused`).
 - REQ-SESS-004: Marks: a pane may carry up to 26 single-letter marks per session (`a`–`z`), used by `jump_to_mark`.
