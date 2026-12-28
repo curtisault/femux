@@ -122,6 +122,17 @@ impl Canvas<'_> {
     }
 }
 
+fn style_color(theme: &Theme, s: Style) -> ColorAttribute {
+    match s {
+        Style::Muted => theme.muted,
+        Style::Accent => theme.accent,
+        Style::Warn => theme.warn,
+        Style::Ok => theme.ok,
+        Style::Error => theme.error,
+        _ => theme.text,
+    }
+}
+
 fn glyphs(b: Borders) -> [&'static str; 11] {
     // v h cross t-right t-left t-down t-up tl tr bl br
     match b {
@@ -261,6 +272,139 @@ pub fn borders(
         .collect();
     out.sort();
     out
+}
+
+/// The tiled panes that get a header (REQ-UI-013) and the row it is on: the border above the
+/// pane. None unless the daemon left a row above the topmost panes.
+fn header_rows<'a>(
+    app: &App,
+    tiled: &'a [(String, m::Rect)],
+) -> Vec<(&'a String, &'a m::Rect, u16)> {
+    if !app.cfg.pane_headers || tiled.len() < 2 || tiled.iter().any(|(_, r)| r.y == 0) {
+        return Vec::new();
+    }
+    tiled
+        .iter()
+        .map(|(id, r)| {
+            let (_, gt, _, _) = half_gaps(r, tiled);
+            (id, r, r.y - 1 - gt.min(r.y - 1))
+        })
+        .collect()
+}
+
+fn agent_state<'a>(app: &'a App, pane: &str) -> Option<&'a str> {
+    let p = app.model.panes.get(pane)?;
+    p.meta.get("agent.state").map(String::as_str)
+}
+
+fn urgency(app: &App, pane: &str) -> u8 {
+    match agent_state(app, pane) {
+        Some("blocked") => 3,
+        Some("error") => 2,
+        _ if app.model.panes.get(pane).is_some_and(|p| p.restored) => 1,
+        _ => 0,
+    }
+}
+
+/// A pane's border color: accent with focus (unless the panel has the keys), else what its
+/// agent needs, else muted.
+fn pane_color(app: &App, theme: &Theme, pane: &str, focused: bool) -> ColorAttribute {
+    if focused && !(app.panel.focused && app.panel.open) {
+        return theme.accent;
+    }
+    match urgency(app, pane) {
+        3 | 1 => theme.warn,
+        2 => theme.error,
+        _ => theme.muted,
+    }
+}
+
+/// `─ claude ~/code/api ───── ◐ working 4m12s hook ─`: what fits, the state before the
+/// directory, the source first to go.
+fn draw_header(
+    app: &App,
+    c: &mut Canvas,
+    theme: &Theme,
+    id: &str,
+    r: &m::Rect,
+    y: usize,
+    x0: usize,
+) {
+    let Some(p) = app.model.panes.get(id) else {
+        return;
+    };
+    let focused = app.model.focused_id().as_deref() == Some(id);
+    let bg = ColorAttribute::Default;
+    let state = agent_state(app, id).filter(|s| !["idle", "exited"].contains(s));
+    let name = p
+        .meta
+        .get("agent.name")
+        .filter(|_| state.is_some())
+        .unwrap_or(&p.fg_cmd);
+    let mut left = vec![Span::text(format!(" {name}"))];
+    for (l, _) in app.model.marks.iter().filter(|(_, p)| *p == id) {
+        left.push(Span::new(format!(" '{l}"), Style::Accent));
+    }
+    let dir = crate::nav::short_path(&p.cwd);
+    let mut right: Vec<Span> = Vec::new();
+    if let Some(s) = state {
+        let (g, style) = crate::inbox::glyph(s);
+        right.push(Span::new(format!(" {g}"), style));
+        right.push(Span::new(format!(" {s}"), style));
+        if let Some(t) = p.meta.get("agent.since").and_then(|v| v.parse().ok()) {
+            let age = crate::panel::elapsed(t, crate::nav::now_ms());
+            right.push(Span::new(format!(" {age}"), style));
+        }
+        if let Some(src) = p.meta.get("agent.source") {
+            right.push(Span::new(format!(" {src}"), Style::Muted));
+        }
+    }
+    // One border cell at each end, a blank after each text.
+    let room = (r.w as usize).saturating_sub(2);
+    let width = femux_plugin::width;
+    while right.len() > 1 && width(&left) + width(&right) + 3 > room {
+        right.pop();
+    }
+    let used = width(&left)
+        + 1
+        + if right.is_empty() {
+            0
+        } else {
+            width(&right) + 2
+        };
+    // The whole path, else its last part.
+    let short = crate::model::short_dir(&p.cwd);
+    if let Some(dir) = [dir, short]
+        .into_iter()
+        .find(|d| !d.is_empty() && used + d.chars().count() < room)
+    {
+        left.push(Span::new(format!(" {dir}"), Style::Muted));
+    }
+    let x = x0 + r.x as usize + 1;
+    let base = match (focused, state) {
+        (true, _) => bold(attr(pane_color(app, theme, id, true), bg)),
+        (false, Some(s)) => attr(style_color(theme, crate::inbox::glyph(s).1), bg),
+        _ => attr(theme.text, bg),
+    };
+    let left = crate::render::clip(&left, room.saturating_sub(1));
+    let mut at = x;
+    for (i, s) in left.iter().enumerate() {
+        let a = if i == 0 {
+            base.clone()
+        } else {
+            attr(style_color(theme, s.style), bg)
+        };
+        at = c.put(at, y, &s.text, &a);
+    }
+    if at > x {
+        c.put(at, y, " ", &attr(theme.text, bg));
+    }
+    let rw = width(&right);
+    if rw > 0 && width(&left) + rw + 3 <= room {
+        let rx = x + room - rw - 1;
+        let end = c.spans(rx, y, &right, theme, bg);
+        c.put(end, y, " ", &attr(theme.text, bg));
+    }
 }
 
 /// What the status row shows, if anything: prompts and confirmations take the whole row,
@@ -490,7 +634,12 @@ fn draw_bar(app: &mut App, c: &mut Canvas, theme: &Theme, l: &Layout, tr: &Optio
                 if app.model.tab_restored(t) {
                     marks.push_str(" ↺");
                 }
-                if t.urgent {
+                // An agent that waits or failed shows until it no longer does; `!` is news.
+                let needs = app.model.tab_needs(t);
+                if let Some(state) = needs {
+                    marks.push(' ');
+                    marks.push_str(crate::inbox::glyph(state).0);
+                } else if t.urgent {
                     marks.push_str(" !");
                 }
                 if t.zoomed {
@@ -498,7 +647,9 @@ fn draw_bar(app: &mut App, c: &mut Canvas, theme: &Theme, l: &Layout, tr: &Optio
                 }
                 let attr = if t.id == app.model.current {
                     bold(attr(theme.accent_fg, theme.accent))
-                } else if t.urgent {
+                } else if needs == Some("error") {
+                    bold(attr(theme.error, bg))
+                } else if t.urgent || needs.is_some() {
                     bold(attr(theme.warn, bg))
                 } else {
                     attr(theme.bar_fg, bg)
@@ -650,12 +801,36 @@ pub fn render(app: &mut App, theme: &Theme, s: &mut Surface) {
                 .filter(|(id, _)| app.model.panes.get(id).is_some_and(|p| p.restored))
                 .map(|(_, r)| r)
                 .collect();
-            for (x, y, glyph, focused) in borders(&tiled, (vw, vh), &tab.focus, app.cfg.borders) {
-                let by_restored = restored.iter().any(|r| on_edge(x, y, r));
-                let color = match (focused, by_restored) {
-                    (true, _) => theme.accent,
-                    (false, true) => theme.warn,
-                    _ => theme.muted,
+            let headers = header_rows(app, &tiled);
+            let mut cells = borders(&tiled, (vw, vh), &tab.focus, app.cfg.borders);
+            if headers.iter().any(|(_, _, y)| *y == 0) {
+                // The free first row: a rule the vertical borders hang from.
+                let g = glyphs(app.cfg.borders);
+                let hangs: Vec<u16> = cells.iter().filter(|c| c.1 == 1).map(|c| c.0).collect();
+                cells.extend((0..vw).map(|x| {
+                    let glyph = if hangs.contains(&x) { g[5] } else { g[1] };
+                    (x, 0, glyph, false)
+                }));
+            }
+            for (x, y, glyph, focused) in cells {
+                // With headers a row belongs to the pane under it.
+                let under = headers
+                    .iter()
+                    .find(|(_, r, hy)| *hy == y && x >= r.x && x < r.x + r.w);
+                let by_restored = match under {
+                    Some((_, r, _)) => restored.contains(r),
+                    None => restored.iter().any(|r| on_edge(x, y, r)),
+                };
+                let color = match under {
+                    Some((id, _, _)) => pane_color(app, theme, id, **id == tab.focus),
+                    None if focused => pane_color(app, theme, &tab.focus, true),
+                    // The most urgent pane the cell touches (0.12.0).
+                    None => tiled
+                        .iter()
+                        .filter(|(_, r)| on_edge(x, y, r))
+                        .map(|(id, _)| (urgency(app, id), pane_color(app, theme, id, false)))
+                        .max_by_key(|(u, _)| *u)
+                        .map_or(theme.muted, |(_, c)| c),
                 };
                 let glyph = if by_restored { dashed(glyph) } else { glyph };
                 // A broadcasting tab's borders all carry the warning color (ADR-022).
@@ -667,6 +842,9 @@ pub fn render(app: &mut App, theme: &Theme, s: &mut Surface) {
                     &attr(color, ColorAttribute::Default),
                 );
             }
+            for (id, r, y) in &headers {
+                draw_header(app, &mut c, theme, id, r, o.1 + *y as usize, o.0);
+            }
             // Marks on the border above each tiled pane (REQ-SESS-004).
             for (id, r) in &tiled {
                 let letters: Vec<&str> = app
@@ -676,7 +854,7 @@ pub fn render(app: &mut App, theme: &Theme, s: &mut Surface) {
                     .filter(|(_, p)| *p == id)
                     .map(|(l, _)| l.as_str())
                     .collect();
-                if letters.is_empty() || r.y == 0 {
+                if letters.is_empty() || r.y == 0 || !headers.is_empty() {
                     continue;
                 }
                 let label = format!(" '{} ", letters.join(" '"));
@@ -911,7 +1089,11 @@ fn draw_pane(
     }
     let sel = app.selection.as_ref().filter(|s| s.pane == id);
     draw_screen(screen, c, o, sel, theme);
-    if focused && matches!(app.overlay, Overlay::None | Overlay::WhichKey) && screen.cursor.visible
+    // While the panel has the keys the pane shows no cursor: typing does not go there.
+    if focused
+        && !(app.panel.focused && app.panel.open)
+        && matches!(app.overlay, Overlay::None | Overlay::WhichKey)
+        && screen.cursor.visible
     {
         *cursor = Some((
             o.0 + r.x as usize + screen.cursor.x as usize,

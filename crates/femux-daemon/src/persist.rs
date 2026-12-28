@@ -282,7 +282,10 @@ impl Daemon {
     /// is re-run, staggered (REQ-STORE-004/005). Returns how many panes could not come back.
     fn restore(self: &Arc<Self>, saved: Snapshot) -> usize {
         let mut lost = 0;
-        let stagger = self.settings.lock().restore.stagger_ms;
+        let (stagger, gap, top_row) = {
+            let s = self.settings.lock();
+            (s.restore.stagger_ms, s.gaps, s.top_row)
+        };
         let mut reruns = 0u64;
         let mut st = self.state.lock();
         for s in &saved.sessions {
@@ -317,7 +320,8 @@ impl Daemon {
                     size: t.size,
                     rects: Vec::new(),
                     layout_gen: 0,
-                    gap: self.settings.lock().gaps,
+                    gap,
+                    top_row,
                     broadcast: false,
                     floats_hidden: false,
                 },
@@ -441,6 +445,7 @@ impl Daemon {
             })?;
             self.apply_log_level(c.debug.level);
             let gaps = c.layout.gaps;
+            let top_row = c.layout.pane_headers;
             {
                 let mut s = self.settings.lock();
                 s.keep_alive = c.daemon.keep_alive;
@@ -451,6 +456,7 @@ impl Daemon {
                 self.passthrough
                     .store(c.terminal.passthrough, std::sync::atomic::Ordering::Relaxed);
                 s.gaps = gaps;
+                s.top_row = top_row;
                 s.scheme = scheme(c.layout.scheme);
             }
             // Gaps apply to every tab at once; the scheme only to new tabs.
@@ -458,9 +464,10 @@ impl Daemon {
             let changed: Vec<String> = st
                 .tabs
                 .values_mut()
-                .filter(|t| t.gap != gaps)
+                .filter(|t| t.gap != gaps || t.top_row != top_row)
                 .map(|t| {
                     t.gap = gaps;
+                    t.top_row = top_row;
                     t.id.clone()
                 })
                 .collect();

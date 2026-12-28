@@ -55,6 +55,8 @@ pub struct Config {
     pub config_path: Option<PathBuf>,
     /// `[layout] gaps` and `scheme`: new tabs start with them.
     pub gaps: u16,
+    /// `[layout] pane_headers`: split tabs keep their first row free for the client.
+    pub top_row: bool,
     pub scheme: m::Scheme,
     /// REQ-STORE-003: snapshot this long after a layout change, and this often while dirty.
     pub snapshot_debounce: Duration,
@@ -90,6 +92,7 @@ impl Config {
             passthrough: false,
             config_path: None,
             gaps: 0,
+            top_row: false,
             scheme: m::Scheme::Bsp,
             snapshot_debounce: Duration::from_millis(500),
             snapshot_interval: Duration::from_secs(30),
@@ -137,6 +140,8 @@ pub struct Settings {
     pub read_allow: Vec<String>,
     /// `[layout] gaps` for every tab; `scheme` for new tabs.
     pub gaps: u16,
+    /// `[layout] pane_headers`: split tabs keep their first row free for the client.
+    pub top_row: bool,
     pub scheme: m::Scheme,
     /// `[debug] level` as last read (REQ-LOG-003).
     pub log_level: femux_config::LogLevel,
@@ -272,6 +277,7 @@ impl Daemon {
             env_allow: cfg.env_allow.clone(),
             read_allow: cfg.read_allow.clone(),
             gaps: cfg.gaps,
+            top_row: cfg.top_row,
             scheme: cfg.scheme,
             log_level: cfg.log_level,
         };
@@ -711,9 +717,9 @@ impl Daemon {
             .and_then(|t| st.tabs.get(t))
             .map_or((80, 24), |t| t.size);
         let tab_id = new_id();
-        let (gap, scheme) = {
+        let (gap, top_row, scheme) = {
             let s = self.settings.lock();
-            (s.gaps, s.scheme)
+            (s.gaps, s.top_row, s.scheme)
         };
         st.tabs.insert(
             tab_id.clone(),
@@ -730,6 +736,7 @@ impl Daemon {
                 rects: Vec::new(),
                 layout_gen: 0,
                 gap,
+                top_row,
                 broadcast: false,
                 floats_hidden: false,
             },
@@ -1526,7 +1533,7 @@ impl Daemon {
             Q::LayoutResize(r) => {
                 let tab_id = st.pane(&r.pane_id)?.tab.clone();
                 let tab = st.tabs.get_mut(&tab_id).unwrap();
-                let (area, gap) = (tab.area(), tab.gap);
+                let (area, gap) = (tab.tiled_area(), tab.gap);
                 let moved = tab
                     .tree
                     .as_mut()

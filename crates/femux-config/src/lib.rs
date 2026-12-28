@@ -185,6 +185,7 @@ section!(Ui {
 section!(Layout {
     scheme: Scheme = Scheme::Bsp,
     gaps: u16 = 0,
+    pane_headers: bool = true,
     borders: Borders = Borders::Single,
 });
 

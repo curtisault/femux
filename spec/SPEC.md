@@ -351,12 +351,15 @@ Note: `]` pastes the newest server clipboard text the client has seen (its own y
   Note (0.8.0): `prefix F` opens a scratch float (a new shell in the tab's directory, floated and focused) when the tab has none, and otherwise hides or shows the tab's floats (`tab.set floats_hidden`): hidden floats keep running, leave the screen and give up focus. `prefix o`/`O` focus the next/previous float, showing hidden ones (`g`/`G` until 0.8.1, when `o` was read as "other float" to match the `n`/`N` shape). A float's border carries its pane's title.
 - REQ-UI-012: Layout templates can be saved and loaded by name (`femux layout save|load`); they serialize `layout.get` output plus cwd and cmd per pane.
   Note: one JSON file per name under `$XDG_STATE_HOME/femux/layouts/` (macOS: `~/Library/Application Support/femux/layouts/`); `load` opens a new tab and rebuilds the tree by splitting, re-running each pane's `cmd`; `list` names the files and `export` prints a template, or the current tab when no name is given.
+- REQ-UI-013: Each tiled pane of a split tab has a header on the border row above it: the agent or program, its directory, and the agent's state, age and source. Borders take the color of what a pane's agent needs.
+  Note (0.12.0): drawn in every 0.10.0 mock, but no requirement asked for it. `[layout] pane_headers` (default true) has the daemon keep a split tab's first row free, so there is a border row above the topmost panes too; the other headers use the separators already there. A lone or zoomed pane keeps the whole tab. What does not fit goes in this order: directory, source, age, state name. The header row belongs to the pane under it: accent with focus, else warning while its agent is `blocked`, error color after an error, else muted; other borders take the focused pane's color, then the most urgent neighbor's. While the panel has the keys, no pane shows focus or a cursor. A pane's marks (REQ-SESS-004) move into its header. `femux reload` applies the setting to open tabs.
 
 ### 5.3 Tabs
 
 - REQ-UI-020: The tab strip shows index, title, a running indicator when the fg process is not the shell, an urgency marker on bell or agent state change in an unfocused tab, and a zoom marker.
   Note (0.10.0): the strip is the middle of the one bar (REQ-UI-030), not a row of its own: `1 shell  2 api ●●  3 docs ●  4 infra !  5 scratch`, the current tab in the accent style. When the row is short, titles truncate to fit before any tab is dropped, and tab numbers always show. The strip's legend (`● running · ! needs you · Z zoomed`) is gone; the help overlay explains the markers.
   Note: "not the shell" is `pane.info.fg_pid != pid` (ADR-016 #1); urgency (`!`) comes from `pane.bell` or a `pane.meta_changed` setting `agent.state` and clears when the tab is selected; zoom shows `Z`.
+  Note (0.12.0): a tab with a blocked agent carries `■`, one with a failed agent `✗`, until that is no longer so; `!` cleared on a visit although the agent still waited. The panel's tab rows do the same.
 - REQ-UI-021: Title precedence: user rename > OSC 2 > fg command > cwd basename.
   Note (0.6.1): while the shell itself is in the foreground (the pane runs no other program), the title is `<shell> <dir>` (`~` for home, else the last path component) instead of the shell's OSC 2 title, which is usually that same information spelled `~ - fish`. A program's OSC 2 title still beats its command name. The session navigator and window navigator show the same titles as the tab strip.
 
@@ -562,6 +565,7 @@ prefixless_nav = false        # alt+h/j/k/l
 [layout]
 scheme = "bsp"                # bsp | master | scroll
 gaps = 0
+pane_headers = true           # name and agent state on the border above each pane of a split tab
 borders = "single"            # single | heavy | double | spaces
 
 [bar]

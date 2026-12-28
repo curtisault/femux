@@ -429,6 +429,7 @@ fn run_daemon(server: &str, socket: PathBuf, cfg: &Config, plugins: Vec<Plugin>)
     dcfg.passthrough = cfg.terminal.passthrough;
     dcfg.config_path = Some(femux_config::config_path());
     dcfg.gaps = cfg.layout.gaps;
+    dcfg.top_row = cfg.layout.pane_headers;
     dcfg.scheme = femux_daemon::scheme(cfg.layout.scheme);
     dcfg.log_level = cfg.debug.level;
     dcfg.metrics_interval = Duration::from_millis(cfg.debug.metrics_interval_ms);

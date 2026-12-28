@@ -14,6 +14,7 @@ mouse = true                  # REQ-UI-053
 [layout]
 scheme = "bsp"                # bsp | master | scroll
 gaps = 0
+pane_headers = true           # name and agent state on the border above each pane of a split tab
 borders = "single"            # single | heavy | double | spaces
 
 [bar]
