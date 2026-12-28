@@ -58,7 +58,7 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-BUILD-003 | femux-test `repo::build_003_ci_runs_lint_and_tests` | pass |
 | REQ-TEST-003 | femux-proto `schema::every_message_matches_its_schema_both_ways`, `schema::invalid_bodies_are_rejected_by_schema_and_decoder` | pass |
 | REQ-TEST-001 | femux-test `acceptance::create_split_ls_detach_reattach` (uses `screen` and `screen_text`) | pass |
-| REQ-TEST-002 | femux-test `repo::test_002_every_milestone_requirement_is_mapped` | pass |
+| REQ-TEST-002 | femux-test `repo::test_002_every_requirement_is_mapped_to_tests_that_exist` | pass |
 | Acceptance (0.1.0) | femux-test `acceptance::create_split_ls_detach_reattach`; bare viewer: femux-client `viewer::tests::*`, femux-cli `binary::arch_004_plain_femux_starts_a_daemon_and_attaches` | pass |
 
 ## 0.2.0
@@ -75,7 +75,7 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-UI-020 | femux-client `ui_tabs::ui_020_tab_strip_shows_running_urgent_and_zoom`, `model::tests::tabs_are_inserted_at_the_daemons_index` | pass |
 | REQ-UI-021 | femux-client `ui_tabs::ui_021_title_precedence`; femux-daemon `state::State::tab_title` via femux-test `session::*` | pass |
 | REQ-UI-050 | femux-client `tests::paint_writes_only_the_diff_inside_synchronized_output`, `probe::tests::parses_answers_and_keeps_the_rest` | pass |
-| REQ-UI-051 | femux-client `theme::tests::picks_by_name_mode_or_background`, `theme::tests::plugin_palettes_win_and_their_errors_fall_back`, `probe::tests::parses_answers_and_keeps_the_rest`; femux-plugin-theme `tests::*` | pass |
+| REQ-UI-051 | femux-client `theme::tests::picks_by_name_then_background_then_mode`, `theme::tests::plugin_palettes_win_and_their_errors_fall_back`, `probe::tests::parses_answers_and_keeps_the_rest`; femux-plugin-theme `tests::*` | pass |
 | REQ-UI-052 | femux-client `graphics::tests::ui_052_placements_are_offset_and_clipped`, `graphics::tests::put_commands_crop_the_source_to_the_visible_cells`, `ui_graphics::gfx_001_images_reach_the_host_at_the_pane_position` | pass |
 | REQ-UI-053 | femux-client `ui_mouse::ui_053_mouse_focuses_forwards_and_can_be_disabled` | pass |
 | Acceptance (0.2.0) | femux-client `acceptance::all_default_bindings_work`, `acceptance::copy_mode_search_selects_and_yanks`; femux-cli `binary::arch_004_plain_femux_starts_a_daemon_and_attaches` (daily driver on a PTY) | pass |
@@ -119,7 +119,7 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-UI-033 | femux-client `ui_bar::ui_033_notifications_show_while_their_pane_is_hidden`; femux-test `notify::notify_post_is_relayed_to_the_panes_session` | pass |
 | Plugin `infobar` | femux-plugin-infobar `tests::*`; femux-client `ui_bar::*` | pass |
 | REQ-UI-040 | femux-client `ui_nav::ui_040_session_navigator_lists_attaches_renames_creates_and_kills`, `nav::tests::ui_040_sessions_expand_to_tabs_and_filter`; femux-test `notify::last_activity_follows_output_and_input` | pass |
-| REQ-UI-041 | femux-client `ui_nav::ui_041_window_navigator_previews_panes_live_and_goes_to_them`, `nav::tests::ui_041_windows_list_every_pane_and_preview_the_selection` | pass |
+| REQ-UI-041 | femux-client `ui_nav::ui_041_pane_navigator_previews_panes_live_and_goes_to_them`, `nav::tests::ui_041_panes_list_every_pane_and_preview_the_selection` | pass |
 | REQ-UI-042 | femux-client `ui_panel::ui_042_the_panel_shows_folds_focuses_and_resizes` (the side nav became the panel in 0.10.0) | pass |
 | Plugin `theme` | femux-plugin-theme `tests::bundled_themes_by_name`, `tests::files_override_a_base_and_reject_unknown_keys`; femux-client `theme::tests::plugin_palettes_win_and_their_errors_fall_back` | pass |
 | Acceptance (0.4.0) | femux-client `ui_bar::acceptance_0_10_one_bar_with_every_built_in_module`, `ui_nav::*` | pass |
@@ -130,8 +130,8 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | --- | --- | --- |
 | REQ-AGT-001 | femux-plugin-agents `detect::agt_001_a_hook_state_is_tier_one_and_gets_source_and_since`, `detect::agt_001_osc_progress_and_private_reports_are_tier_one` | pass |
 | REQ-AGT-002 | (Linux; macOS is hook-only) femux-plugin-agents `detect::agt_002_a_process_waiting_on_the_tty_is_blocked_then_exited_then_idle`, `procfs::tests::*` | pass |
-| REQ-AGT-003 | femux-plugin-agents `detect::agt_003_heuristics_judge_silence_after_output_by_the_last_line`, `detect::agt_003_heuristics_stay_quiet_once_tier_one_spoke`, `detect::tests::prompts_look_like_questions` | pass |
-| REQ-AGT-004 | femux-plugin-agents `tier::tests::agt_004_higher_tiers_override_and_lower_ones_wait_out_the_hold`, `detect::agt_004_a_lower_tier_waits_out_the_hold` | pass |
+| REQ-AGT-003 | femux-plugin-agents `detect::agt_003_heuristics_judge_silence_after_output_by_the_last_line`, `detect::agt_003_heuristics_stay_quiet_once_tier_one_spoke`, `detect::tests::agt_003_only_an_open_question_is_a_question` | pass |
+| REQ-AGT-004 | femux-plugin-agents `tier::tests::agt_004_higher_tiers_override_and_lower_ones_wait_out_the_hold`, `detect::agt_004_a_lower_tier_waits_out_the_hold_and_needs_something_new` | pass |
 | REQ-AGT-005 | femux-cli `cli::integration_install_hook_and_uninstall`, `agents::agent_wait_returns_when_the_claude_code_hook_reports_done` | pass |
 | REQ-TEST-006 | femux-plugin-agents `detect::*` | pass |
 | SPEC §9.3 `femux agent …` | femux-cli `agents::agent_wait_returns_when_the_claude_code_hook_reports_done`, `agents::agent_list_and_explain_show_state_source_and_evidence`, `agents::agent_prompt_types_text_and_enter`, `cli::cli_001_every_subcommand_has_json` | pass |
@@ -286,4 +286,10 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 
 | Requirement | Tests | Status |
 | --- | --- | --- |
+| REQ-VT-006 | femux-vt `tests::captures_title_and_cwd`; femux-test `vt::vt_006_title_and_cwd_captured` | pass |
+| REQ-SEC-001 | femux-daemon `server::tests::other_uids_are_refused`; femux-client `remote::tests::ssh_commands_use_openssh_with_keepalives` | pass |
 | REQ-SEC-003 | femux-client `ui_tabs::sec_003_titles_and_metadata_are_drawn_without_control_characters` | pass |
+| REQ-SEC-005 | femux-daemon `pty::tests::env_filter_matches_names_and_prefixes`; femux-test `store::store_004_sessions_come_back_with_their_ids_layout_and_marks` | pass |
+| REQ-TEST-004 | femux-vt `tests::writes_text_and_styles`, `tests::only_dirty_rows_are_copied`, `tests::resize_reshapes_grid` | pass |
+| REQ-TEST-005 | femux-client `ui_headers::ui_013_split_panes_say_which_agent_they_hold_and_its_state`; femux-cli `paint::ui_050_no_character_leaves_others_behind` | pass |
+| REQ-TEST-007 | femux-test `repo::test_007_spec_links_resolve_and_every_feature_is_mapped`, `repo::test_007_requirement_ids_are_defined_once`, `repo::test_007_decision_records_are_named_and_listed`; femux-proto `schema::test_007_the_spec_lists_every_message_and_event`; femux-cli `plugins::tests::test_007_the_spec_lists_every_command` | pass |

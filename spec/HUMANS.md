@@ -10,6 +10,9 @@ One feature per file, in the directory of the part of femux it belongs to. Add n
 - **MUST** = required; **MUST NOT** = forbidden; **SHOULD** = recommended; **MAY** = optional.
 - State one checkable rule, with its condition and result.
 - An indented `Note:` under a requirement records a reading or a later change, with the version that made it.
+- Do not copy what the code or a schema already defines. The message, event and command tables are generated: run
+  the command in their `BEGIN generated` line. Config keys are listed only in
+  [config.example.toml](config.example.toml).
 
 ## Shape of a new spec
 
