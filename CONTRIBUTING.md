@@ -34,7 +34,7 @@ mise exec -- cargo clippy --workspace --all-targets -- -D warnings
 `mise.toml` defines tasks that run with the pinned toolchain; `mise tasks` lists them.
 
 ```sh
-mise run ci        # what CI runs: format check, clippy -D warnings, all tests
+mise run ci        # what CI runs: format check, clippy -D warnings, all tests; run it on a Mac before merging
 mise run release   # release build of the femux binary
 mise run install   # release build copied to ~/.local/bin (re-signed on macOS), then cargo clean
 ```

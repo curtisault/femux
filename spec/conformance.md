@@ -55,7 +55,7 @@ when its tests are listed here and pass. Test names are `crate` `module::test`.
 | REQ-PROTO-041 | femux-test `protocol::proto_041_full_frame_after_attach_and_events_lost` | pass |
 | REQ-BUILD-001 | femux-test `repo::build_001_pinned_zig_build`; CI `cargo build` | pass |
 | REQ-BUILD-002 | femux-test `repo::build_002_rust_is_pinned` | pass |
-| REQ-BUILD-003 | femux-test `repo::build_003_ci_runs_lint_and_tests_on_both_platforms` | pass |
+| REQ-BUILD-003 | femux-test `repo::build_003_ci_runs_lint_and_tests` | pass |
 | REQ-TEST-003 | femux-proto `schema::every_message_matches_its_schema_both_ways`, `schema::invalid_bodies_are_rejected_by_schema_and_decoder` | pass |
 | REQ-TEST-001 | femux-test `acceptance::create_split_ls_detach_reattach` (uses `screen` and `screen_text`) | pass |
 | REQ-TEST-002 | femux-test `repo::test_002_every_milestone_requirement_is_mapped` | pass |
