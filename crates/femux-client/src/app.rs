@@ -224,9 +224,50 @@ pub struct Selection {
     pub head: (u16, u16),
     /// Released: copied and kept highlighted until the next key or click.
     pub done: bool,
+    /// The light crossing a selection that was just copied: since when, and how far along it
+    /// is, in ms.
+    pub shine: Option<(Instant, u16)>,
 }
 
+/// How long the light takes to cross a copied selection, and how often it moves.
+const SHINE_MS: u16 = 450;
+const SHINE_STEP_MS: u16 = 25;
+
 impl Selection {
+    /// Moves the light on; whether it has to be drawn again.
+    fn tick_shine(&mut self, now: Instant) -> bool {
+        let Some((since, at)) = self.shine else {
+            return false;
+        };
+        let ms = now.saturating_duration_since(since).as_millis();
+        if ms >= SHINE_MS.into() {
+            self.shine = None;
+            return true;
+        }
+        let step = ms as u16 / SHINE_STEP_MS * SHINE_STEP_MS;
+        self.shine = Some((since, step));
+        step != at
+    }
+
+    /// How brightly cell (`x`, `y`) of a pane `width` cells wide is lit, 0 to 1: a slanted
+    /// band that enters at the selection's left edge and leaves at its right.
+    pub fn light(&self, x: u16, y: u16, width: u16) -> f32 {
+        let Some((_, at)) = self.shine else {
+            return 0.0;
+        };
+        let (a, b) = self.span();
+        let (left, right) = if a.1 == b.1 {
+            (a.0, b.0)
+        } else {
+            (0, width.saturating_sub(1))
+        };
+        let slanted = (right.saturating_sub(left) + b.1 - a.1) as f32;
+        let half = (slanted / 5.0).clamp(2.0, 14.0);
+        let center = -half + (slanted + 2.0 * half) * at as f32 / SHINE_MS as f32;
+        let here = x as f32 - left as f32 + y.saturating_sub(a.1) as f32;
+        (1.0 - (here - center).abs() / half).max(0.0)
+    }
+
     /// Start and end in reading order.
     fn span(&self) -> ((u16, u16), (u16, u16)) {
         let key = |p: (u16, u16)| (p.1, p.0);
@@ -936,6 +977,7 @@ impl App {
             }
         }
         changed |= self.tick_navigators(now);
+        changed |= self.selection.as_mut().is_some_and(|s| s.tick_shine(now));
         if changed {
             self.dirty = true;
         }
@@ -2826,6 +2868,7 @@ impl App {
                         anchor: (px, py),
                         head: (px, py),
                         done: false,
+                        shine: None,
                     });
                     return;
                 }
@@ -2905,6 +2948,7 @@ impl App {
         sel.done = true;
         let text = sel.text(screen);
         if !text.trim().is_empty() {
+            sel.shine = self.cfg.copy_animation.then(|| (Instant::now(), 0));
             self.yank(text);
         }
     }

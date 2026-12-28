@@ -1169,7 +1169,8 @@ fn draw_screen(
             // The mouse selection (REQ-UI-053), drawn like copy mode's.
             let mut attr = attr;
             if sel.is_some_and(|s| s.contains(x as u16, y as u16)) {
-                attr.set_background(theme.selection);
+                let light = sel.map_or(0.0, |s| s.light(x as u16, y as u16, r.w));
+                attr.set_background(theme.lit_selection(light));
                 attr.set_foreground(theme.text);
             }
             if run_attr.as_ref() != Some(&attr) {

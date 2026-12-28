@@ -180,6 +180,7 @@ section!(Input {
 
 section!(Ui {
     which_key_delay_ms: u64 = 400,
+    copy_animation: bool = true,
 });
 
 section!(Layout {

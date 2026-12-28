@@ -21,7 +21,8 @@ to a remote femux over SSH, and images: Kitty graphics and sixel from programs s
 `kitten icat` and `mpv --vo=kitty`, drawn when your terminal speaks the Kitty graphics
 protocol (`femux graphics list` shows what each pane holds), git worktree tabs (`femux git tab
 <branch>`), typing into every pane of a tab at once (`prefix B`) and asciinema recording of a
-pane (`prefix R`, `femux record`). Dragging with the mouse selects text and copies it on release,
+pane (`prefix R`, `femux record`). Dragging with the mouse selects text and copies it on release
+(a light crosses the selection when it does; `copy_animation = false` under `[ui]` turns that off),
 and the cursor takes the shape a program asks for (neovim's insert-mode bar).
 `[clipboard] read_allow` lets named programs read the clipboard back, and
 `[terminal] passthrough = true` passes DCS sequences through to your terminal. The order

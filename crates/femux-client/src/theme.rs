@@ -137,6 +137,25 @@ impl Theme {
         }
     }
 
+    /// The selection's background with a light on it (REQ-UI-053), `light` from 0 to 1. It
+    /// stays well short of the text's color, so the text can be read throughout.
+    pub fn lit_selection(&self, light: f32) -> ColorAttribute {
+        let c = |a: ColorAttribute| match a {
+            ColorAttribute::TrueColorWithPaletteFallback(c, _) => {
+                let (r, g, b, _) = c.to_srgb_u8();
+                Some([r, g, b])
+            }
+            _ => None,
+        };
+        match (c(self.selection), c(self.text)) {
+            (Some(s), Some(t)) if light > 0.0 => {
+                let [r, g, b] = mix(s, t, 0.45 * light);
+                rgb(r, g, b)
+            }
+            _ => self.selection,
+        }
+    }
+
     /// A theme from a plugin's palette (the `theme` plugin, 0.4.0).
     pub fn from_palette(p: &femux_plugin::Palette) -> Theme {
         let c = |[r, g, b]: [u8; 3]| rgb(r, g, b);

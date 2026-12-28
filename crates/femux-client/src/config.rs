@@ -31,6 +31,8 @@ pub struct ClientConfig {
     pub mouse: bool,
     /// `[ui] which_key_delay_ms` (REQ-UI-003).
     pub which_key_delay: Duration,
+    /// `[ui] copy_animation` (REQ-UI-053).
+    pub copy_animation: bool,
     /// `[layout] pane_headers`.
     pub pane_headers: bool,
     /// `[layout] borders`.
@@ -70,6 +72,7 @@ impl Default for ClientConfig {
             prefixless_nav: false,
             mouse: true,
             which_key_delay: Duration::from_millis(400),
+            copy_animation: true,
             pane_headers: true,
             borders: Borders::Single,
             running_indicator: "●".into(),

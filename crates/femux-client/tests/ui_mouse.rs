@@ -170,3 +170,69 @@ async fn ui_053_drag_selects_and_release_copies() {
     assert!(d.app.selection.as_ref().is_some_and(|s| s.done));
     d.type_text("printf '\\033[?1002l'\n").await;
 }
+
+/// REQ-UI-053 (0.12.0): copying lights the selection up once, from left to right; blanks,
+/// which copy nothing, stay dark, and so does everything with `copy_animation = false`.
+#[tokio::test(flavor = "multi_thread")]
+async fn ui_053_a_light_crosses_the_selection_when_it_is_copied() {
+    use femux_client::render::render;
+    use femux_client::theme::Theme;
+    use std::time::{Duration, Instant};
+    use termwiz::surface::Surface;
+
+    let mut d = Drive::new(ClientConfig::default()).await;
+    let pane = d.pane.clone();
+    d.wait_pane_text(&pane, "$").await;
+    d.type_text("echo sel-$((6*7))-done\n").await;
+    d.wait_pane_text(&pane, "sel-42-done").await;
+    let area = d.app.layout().panes;
+    let (px, py) = find(&d, &pane, "sel-42-done");
+    let (x, y) = (area.x + px, area.y + py);
+    let drag = |d: &mut Drive, y: u16| {
+        d.app
+            .on_mouse(x, y, MouseKind::Press(m::MouseButton::Left), vec![]);
+        d.app.on_mouse(x + 10, y, MouseKind::Move, vec![]);
+        assert!(d.app.selection.as_ref().unwrap().shine.is_none());
+        d.app.on_mouse(x + 10, y, MouseKind::Release, vec![]);
+    };
+    // The columns of the selection drawn in another color than its own.
+    let lit = |d: &mut Drive| -> Vec<u16> {
+        let mut s = Surface::new(d.app.cols as usize, d.app.rows as usize);
+        let theme = Theme::dark();
+        render(&mut d.app, &theme, &mut s);
+        let cells = s.screen_cells();
+        (0..=10)
+            .filter(|i| cells[y as usize][(x + i) as usize].attrs().background() != theme.selection)
+            .collect()
+    };
+    drag(&mut d, y);
+    let (start, _) = d.app.selection.as_ref().unwrap().shine.unwrap();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut seen = Vec::new();
+    for ms in [100, 225, 350] {
+        assert!(d.app.tick(at(ms)));
+        seen.push(lit(&mut d));
+    }
+    assert!(
+        seen.iter().all(|s| !s.is_empty() && s.len() < 11),
+        "{seen:?}"
+    );
+    assert!(
+        seen[0][0] < seen[1][0] && seen[1][0] < seen[2][0],
+        "{seen:?}"
+    );
+    // Over: the plain highlight stays and nothing more is drawn for it.
+    d.app.tick(at(450));
+    assert!(lit(&mut d).is_empty());
+    let sel = d.app.selection.clone().unwrap();
+    assert!(sel.done && sel.shine.is_none());
+    // Blanks copy nothing.
+    drag(&mut d, area.y + area.h - 1);
+    assert!(d.app.selection.as_ref().unwrap().shine.is_none());
+
+    d.app.cfg.copy_animation = false;
+    drag(&mut d, y);
+    assert!(d.app.selection.as_ref().unwrap().shine.is_none());
+    d.app.tick(Instant::now());
+    assert!(lit(&mut d).is_empty());
+}

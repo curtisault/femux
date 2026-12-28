@@ -68,6 +68,7 @@ enabled = ["agents", "infobar", "notify", "clipboard", "shell-integration", "whi
 
 [ui]
 which_key_delay_ms = 400
+copy_animation = true         # a light crosses text selected with the mouse when it is copied
 
 [keys.prefix]
 "-" = "split down"
