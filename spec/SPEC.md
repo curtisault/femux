@@ -530,7 +530,7 @@ Note: `]` pastes the newest server clipboard text the client has seen (its own y
 
 ### 9.3 Commands
 
-`femux agent list`, `femux agent wait <pane> --until <state> [--timeout]`, `femux agent prompt <pane> "text" [--wait]`, `femux pane cat <pane> [--lines N]`, `femux agent explain <pane>` (prints the evidence behind the current state).
+`femux agent list`, `femux agent wait <pane> --until <state> [--timeout]`, `femux agent prompt <pane> "text" [--wait]`, `femux pane cat <pane> [--lines N]`, `femux agent explain <pane>` (prints the evidence behind the current state), `femux agent resume <pane>|--all` (REQ-AGT-006).
 
 Note: `<pane>` defaults to `$FEMUX_PANE` for `wait` and `explain`. `list` shows panes with an `agent.state` (`--all`: every pane). `--until` takes a state or a comma-separated list (default `done,blocked,error`); `--timeout` is in seconds and exits 1 when it runs out. `prompt` sends the text as a paste followed by Enter; with `--wait` it first waits for the agent to start working when it was `done|blocked|error`, then for `done|blocked|error|exited`.
 
@@ -725,6 +725,7 @@ Note (0.11.1): 0.11.1 is a feature patch at the user's request, as 0.8.1–0.8.3
 | 0.11.1 | LOG-001–008 logging, telemetry and debug mode (ADR-024 `server.debug`); `[debug]` config | `femux --debug` attaches with the daemon, client and CLI all writing one `<state dir>/logs/<server>.jsonl`; `femux debug on` switches a running server and the bar says `DEBUG`; a forced panic in daemon or client leaves a `proc.panic` record and a restored terminal; an agent state change shows as `agent.propose` and `agent.state` with its evidence; `metrics` arrive every 10 s; `femux debug tail --follow --level warn --json` streams problems as they happen; no record holds typed text, pane output or clipboard contents |
 | 0.11.3 | Fixes from the 0.11.2 review: PLUG-004 (`git`), PTY-004, PTY-006, STORE-004, UI-040, UI-044, UI-051 | `femux git rm` never deletes a nested worktree; a non-UTF-8 environment or a panicking request leaves the daemon serving; `n` in the inbox never confirms a menu; a refused rename keeps the client on its session; the themes are readable in 256 colors |
 | 0.11.4 | Smaller fixes from the same review: LIFE-001, LOG-001, LOG-007, ARCH-004, CLI-001, UI-040, UI-041, UI-043 | A panic in a background task leaves the daemon serving; a snapshot of 45 panes is complete; a daemon that cannot start says why at once; `keys explain i` knows the inbox; the navigators open where you are; the palette scrolls |
+| 0.12.0 | AGT-002, AGT-005 and AGT-006 (detection on every platform, current hooks, resume), UI-013, UI-020, UI-032 and UI-044 (pane headers, state colors, questions, other sessions), CLI-004 and CLI-005 (addresses, `pane send`, `pane wait`), PLUG-004 (`git tab` starts a command) | A Claude Code pane without hooks is recognised on macOS; each pane of a split says what runs in it and what it needs; a script drives a pane as `api:2.1` without sleeps; one command starts an agent on its own branch; `femux agent resume --all` continues what a restart cut off |
 | 1.0.0 | Scoped in a release spec (`spec/RELEASE.md`), written when a release is ready; the protocol is not frozen before then | Set by the release spec |
 
 ---
