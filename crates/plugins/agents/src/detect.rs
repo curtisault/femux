@@ -34,6 +34,9 @@ pub const KNOWN_AGENTS: &[&str] = &[
 /// they wait, so output says nothing about their `blocked`.
 const TELLS_ANSWERS: &[&str] = &["omp"];
 
+/// How long before its process is noticed an agent's own report still counts as its.
+const EARLY_MS: u64 = 2000;
+
 /// After `exited`, how long until `idle` (REQ-AGT-002: "exited then idle").
 const EXITED_FOR_MS: u64 = 1000;
 
@@ -97,6 +100,9 @@ struct Watch {
     /// The agent's process while it is in the foreground, 0 otherwise: the shell coming back
     /// is an exit only after one was.
     agent_pid: u32,
+    /// When tier 1 last spoke with no agent process noticed yet: a program can report its state
+    /// before the foreground check sees it.
+    early: Option<u64>,
     evidence: String,
     asking: bool,
     /// Tier 2's reading of the screen for the silence that began at this output time: the
@@ -301,6 +307,9 @@ impl Agents {
         };
         if source.tier() == 1 || (source.tier() == 2 && self.settings.process_tier) {
             w.tier12 = true;
+        }
+        if source.tier() == 1 {
+            w.early = (w.agent_pid == 0).then_some(now);
         }
         let hold = if w.awaits_hook() { u64::MAX } else { hold };
         let before = w.tracker.current.clone();
@@ -635,6 +644,13 @@ impl Agents {
             w.name = Some(name);
             w.agent_pid = f.pid;
             w.exited_at = None;
+            if w.early
+                .take()
+                .is_some_and(|at| now.saturating_sub(at) < EARLY_MS)
+            {
+                // It has already said how it is.
+                return vec![Agents::info(&f.pane_id)];
+            }
             w.tier12 = false;
             w.burst = false;
             w.tracker.release();
@@ -898,6 +914,39 @@ mod tests {
         assert_eq!(a.agent_in("X=1 /opt/claude -c").as_deref(), Some("claude"));
         assert_eq!(a.agent_in("my-claude").as_deref(), Some("my-claude"));
         assert_eq!(a.agent_in("vim claude"), None);
+    }
+
+    #[test]
+    fn agt_001_a_state_reported_before_the_process_is_noticed_stands() {
+        let mut a = Agents::new(Settings {
+            process_tier: false,
+            ..Settings::from_config(&femux_config::Config::default())
+        });
+        a.now = 10_000;
+        let fg = m::PaneFgChanged {
+            seq: 0,
+            ts: 0,
+            pane_id: "p".into(),
+            cmd: "claude".into(),
+            pid: 42,
+        };
+        a.panes.entry("p".into()).or_default();
+        a.propose("p", "blocked", Source::Hook, String::new());
+        a.now = 10_300;
+        a.on_fg(&fg);
+        let now = |a: &Agents| {
+            let c = a.panes["p"].tracker.current.clone().unwrap();
+            (c.state, c.source)
+        };
+        assert_eq!(now(&a), ("blocked".to_owned(), Source::Hook));
+        assert!(a.panes["p"].tier12);
+        // One left over from long before is not the new process's.
+        a.panes.clear();
+        a.panes.entry("p".into()).or_default();
+        a.propose("p", "done", Source::Hook, String::new());
+        a.now = 20_000;
+        a.on_fg(&fg);
+        assert_eq!(now(&a), ("working".to_owned(), Source::Process));
     }
 
     fn rows(s: &str) -> Vec<String> {
