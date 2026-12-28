@@ -5,7 +5,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{Env, FEMUX};
+use common::{Env, FEMUX, wait_until};
 
 /// Characters terminals disagree on: `⤴️`, `⏱️`, `☁️` and `1️⃣` are one cell or two and the joined
 /// ones two or four, depending on the terminal and its mode 2027; `☰` became wide in Unicode 16.
@@ -119,6 +119,10 @@ fn check(host_mode: char, program_mode: char) {
         "--key",
         "t",
     ]);
+    // The key goes through the host's pane and the client before there is a second tab.
+    wait_until("the second tab", Duration::from_secs(10), || {
+        guest.try_run(&["pane", "cat", "--pane", "s:2.1"]).0
+    });
     guest.run(&[
         "pane",
         "wait",
