@@ -96,6 +96,8 @@ pub struct BarCtx {
     pub tabs: Vec<TabItem>,
     /// `agent.state` value -> number of panes of the session in it.
     pub agents: std::collections::BTreeMap<String, usize>,
+    /// The same over the other sessions of the server (0.12.0).
+    pub agents_elsewhere: std::collections::BTreeMap<String, usize>,
     /// The focused pane's working directory.
     pub cwd: Option<String>,
     pub notifications: Vec<NoteItem>,

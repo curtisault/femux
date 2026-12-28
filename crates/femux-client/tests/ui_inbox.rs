@@ -229,3 +229,17 @@ async fn ui_044_no_never_confirms_a_menu_and_nothing_is_typed_blind() {
         assert_eq!(typed(&mut d), sent, "{key}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ui_032_agents_waiting_in_other_sessions_are_counted() {
+    let mut d = Drive::with(ClientConfig::default(), vec![], 120, 30).await;
+    let (_, there) = d.obs.new_session("infra").await;
+    set(&mut d, &there, &[("agent.state", "blocked")]).await;
+    // Nothing is open that would list sessions.
+    d.app.tick(Instant::now());
+    d.until("the other session's agent", |a| {
+        a.bar_ctx(false).agents_elsewhere.get("blocked") == Some(&1)
+    })
+    .await;
+    assert!(d.app.bar_ctx(false).agents.is_empty());
+}

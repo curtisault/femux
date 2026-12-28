@@ -471,9 +471,15 @@ impl InfoModule for Agents {
         let mut out = Vec::new();
         for (state, glyph, style) in AGENT_STATES {
             let n = ctx.agents.get(state).copied().unwrap_or(0);
+            // Agents of other sessions count apart: `■ 1+2`. Only what wants attention;
+            // work going on elsewhere does not.
+            let away = match state {
+                "working" => 0,
+                _ => ctx.agents_elsewhere.get(state).copied().unwrap_or(0),
+            };
             // Working, blocked and done always count (`✓ 0`); errors only when there are
             // some. The short form keeps only what is there, glyph and count joined (`◐1`).
-            if n == 0 && (ctx.short || state == "error") {
+            if n + away == 0 && (ctx.short || state == "error") {
                 continue;
             }
             if !out.is_empty() {
@@ -485,10 +491,14 @@ impl InfoModule for Agents {
                 format!("{glyph} ")
             };
             out.push(Span::new(glyph, style));
-            out.push(Span::text(n.to_string()));
+            out.push(Span::text(match away {
+                0 => n.to_string(),
+                _ => format!("{n}+{away}"),
+            }));
         }
         // No agents at all: nothing to show.
-        if ctx.agents.values().all(|n| *n == 0) {
+        let none = |m: &std::collections::BTreeMap<String, usize>| m.values().all(|n| *n == 0);
+        if none(&ctx.agents) && none(&ctx.agents_elsewhere) {
             return Vec::new();
         }
         out
@@ -765,6 +775,10 @@ mod tests {
         assert_eq!(text(&module("agents").render(&ctx, 40)), "◐1 ■1");
         ctx.short = false;
         ctx.notifications.clear();
+        // Blocked in another session: seen from here, told apart.
+        ctx.agents_elsewhere = [("blocked".to_owned(), 2), ("working".to_owned(), 1)].into();
+        assert_eq!(text(&module("agents").render(&ctx, 40)), "◐ 1 ■ 1+2 ✓ 0");
+        ctx.agents_elsewhere.clear();
         ctx.agents.clear();
         assert!(module("notifications").render(&ctx, 40).is_empty());
         assert!(module("agents").render(&ctx, 40).is_empty());
