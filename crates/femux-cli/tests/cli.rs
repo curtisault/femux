@@ -75,6 +75,7 @@ const LEAVES: &[&[&str]] = &[
     &["keys", "explain"],
     &["integration", "install"],
     &["integration", "uninstall"],
+    &["integration", "status"],
     &["completions"],
     &["config", "check"],
     &["config", "edit"],
@@ -393,8 +394,16 @@ fn integration_install_hook_and_uninstall() {
             .unwrap()
             .contains("notify = [\"femux\"")
     );
+    assert!(
+        std::fs::read_to_string(home.join(".codex/hooks.json"))
+            .unwrap()
+            .contains("PermissionRequest")
+    );
+    let status = env.run(&["integration", "status"]);
+    assert!(status.contains("codex        installed"), "{status}");
+    assert!(status.contains("cursor       not installed"), "{status}");
     env.run(&["integration", "install", "opencode"]);
-    assert!(home.join("config/opencode/plugin/femux.js").exists());
+    assert!(home.join("config/opencode/plugins/femux.js").exists());
     env.run(&["integration", "install", "cursor"]);
     assert!(
         std::fs::read_to_string(home.join(".cursor/hooks.json"))
@@ -415,13 +424,21 @@ fn integration_install_hook_and_uninstall() {
         .stdin
         .take()
         .unwrap()
-        .write_all(br#"{"hook_event_name":"Notification"}"#)
+        .write_all(br#"{"hook_event_name":"PermissionRequest","session_id":"abc-1"}"#)
         .unwrap();
     assert!(child.wait().unwrap().success());
     let info = env.json(&["pane", "info", "--pane", &pane]);
     assert_eq!(info["meta"]["agent.state"], "blocked");
     assert_eq!(info["meta"]["agent.source"], "hook");
     assert_eq!(info["meta"]["agent.name"], "claude-code");
+    assert_eq!(info["meta"]["agent.session"], "claude-code:abc-1");
+    // Outside femux a hook does nothing and succeeds: the agent must not notice.
+    let out = env
+        .cmd(&["integration", "hook", "cursor", "done"])
+        .env_remove("FEMUX_PANE")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
     let out = env
         .cmd(&["integration", "hook", "cursor", "done"])
         .env("FEMUX_PANE", &pane)
@@ -463,7 +480,7 @@ fn integration_install_hook_and_uninstall() {
             .contains("femux")
     );
     env.run(&["integration", "uninstall", "opencode"]);
-    assert!(!home.join("config/opencode/plugin/femux.js").exists());
+    assert!(!home.join("config/opencode/plugins/femux.js").exists());
 }
 
 #[test]

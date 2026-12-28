@@ -91,7 +91,7 @@ fn agent_list_and_explain_show_state_source_and_evidence() {
         env.json(&["agent", "list"])["agents"],
         serde_json::json!([])
     );
-    hook(&env, &pane, "Notification");
+    hook(&env, &pane, "PermissionRequest");
     let list = env.json(&["agent", "list"]);
     assert_eq!(list["agents"][0]["pane_id"], pane);
     assert_eq!(list["agents"][0]["state"], "blocked");

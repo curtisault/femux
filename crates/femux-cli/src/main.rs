@@ -274,6 +274,8 @@ enum IntegrationCmd {
     Install { agent: String },
     /// Remove what install wrote.
     Uninstall { agent: String },
+    /// Show which agents have femux's hooks, and which need installing again.
+    Status,
     /// Called by the agent's hooks; sets agent.state on $FEMUX_PANE.
     #[command(hide = true)]
     Hook {
@@ -926,8 +928,12 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
         Some(Cmd::Integration(i)) => match i {
             IntegrationCmd::Install { agent } => {
                 let p = integration::install(agent)?;
+                let next = match agent.as_str() {
+                    "codex" => "\nrun /hooks in Codex to review and trust them",
+                    _ => "\nagents already running pick them up when restarted",
+                };
                 ok(
-                    format!("wrote {}", p.display()),
+                    format!("wrote {}{next}", p.display()),
                     json!({"agent": agent, "path": p}),
                 )
             }
@@ -938,6 +944,29 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                     json!({"agent": agent, "path": p}),
                 )
             }
+            IntegrationCmd::Status => {
+                let mut rows = Vec::new();
+                for a in integration::AGENTS {
+                    rows.push((
+                        *a,
+                        integration::status(a)?,
+                        integration::hook_files(a)?.remove(0),
+                    ));
+                }
+                let text = rows
+                    .iter()
+                    .map(|(a, st, _)| match *st {
+                        "outdated" => format!("{a:<12} outdated: femux integration install {a}"),
+                        _ => format!("{a:<12} {st}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let json = rows
+                    .iter()
+                    .map(|(a, st, p)| json!({"agent": a, "status": st, "path": p}))
+                    .collect::<Vec<_>>();
+                ok(text, json!({"integrations": json}))
+            }
             IntegrationCmd::Hook { agent, event } => {
                 // Only a hook without an argument (Claude Code) delivers its event on stdin;
                 // Codex passes JSON as the argument with stdin left open.
@@ -945,31 +974,37 @@ fn run_cmd(cli: &Cli, cfg: &Config, socket: &Path, all_plugins: Vec<Plugin>, cmd
                 if event.is_none() {
                     let _ = io::Read::read_to_string(&mut io::stdin(), &mut stdin);
                 }
-                let Some(state) = integration::state_for(agent, event.as_deref(), &stdin) else {
+                let told = integration::told(agent, event.as_deref(), &stdin);
+                // Outside femux, or with its server gone, the hook must not disturb the agent.
+                if told.state.is_none() && told.session.is_none()
+                    || std::env::var_os("FEMUX_PANE").is_none()
+                    || !running(socket)
+                {
                     return ok("", json!({"ignored": true}));
-                };
+                }
                 let mut c = connect(socket)?;
                 let pane = pane_of(&c, &None)?;
                 let since = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis())
                     .unwrap_or(0);
-                let set = [
-                    ("agent.state", state.to_owned()),
-                    ("agent.source", "hook".to_owned()),
-                    ("agent.name", agent.clone()),
-                    ("agent.since", since.to_string()),
-                ]
-                .into_iter()
-                .map(|(k, v)| (k.to_owned(), v))
-                .collect();
+                let mut set = std::collections::BTreeMap::new();
+                if let Some(state) = told.state {
+                    set.insert("agent.state".to_owned(), state.to_owned());
+                    set.insert("agent.source".to_owned(), "hook".to_owned());
+                    set.insert("agent.since".to_owned(), since.to_string());
+                }
+                set.insert("agent.name".to_owned(), agent.clone());
+                if let Some(id) = &told.session {
+                    set.insert("agent.session".to_owned(), format!("{agent}:{id}"));
+                }
                 c.call(m::PaneSetMeta {
                     pane_id: pane.clone(),
                     set: Some(set),
                     unset: None,
                 })
                 .or_else(err)?;
-                ok("", json!({"pane_id": pane, "state": state}))
+                ok("", json!({"pane_id": pane, "state": told.state}))
             }
         },
         Some(Cmd::Reload) => {
