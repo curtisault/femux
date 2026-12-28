@@ -408,3 +408,21 @@ fn log_006_debug_mode_writes_metrics() {
         assert!(m["fields"].get(k).is_some(), "{k} missing: {m}");
     }
 }
+
+/// A store that cannot be opened: the daemon runs without one and says so, in every mode.
+#[test]
+fn store_001_a_store_that_cannot_be_opened_is_logged() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let state = env.dir.path().join("state/femux");
+    std::fs::create_dir_all(state.join("logs")).unwrap();
+    let mode = |m| std::fs::set_permissions(&state, PermissionsExt::from_mode(m)).unwrap();
+    mode(0o500);
+    env.run(&["daemon"]);
+    env.run(&["new", "s"]);
+    let logged = has(&env, |r| {
+        r["event"] == "store.error" && r["msg"].as_str().unwrap().contains("not be saved")
+    });
+    mode(0o700);
+    assert!(logged, "{:?}", records(&env));
+}

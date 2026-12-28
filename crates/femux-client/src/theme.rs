@@ -41,10 +41,37 @@ fn ansi(n: u8) -> ColorAttribute {
     ColorAttribute::PaletteIndex(n)
 }
 
+/// The color of entry `i` (16..=255) of the 256-color palette, which terminals keep fixed: a
+/// 6×6×6 cube, then 24 greys. The first 16 are the user's own and not known here.
+fn palette_rgb(i: u8) -> [u8; 3] {
+    const STEPS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    match i {
+        0..=15 => [0; 3],
+        16..=231 => {
+            let n = (i - 16) as usize;
+            [STEPS[n / 36], STEPS[n / 6 % 6], STEPS[n % 6]]
+        }
+        _ => [8 + 10 * (i - 232); 3],
+    }
+}
+
+/// The fixed palette entry nearest to a color.
+fn nearest_256(c: [u8; 3]) -> u8 {
+    let distance = |i: &u8| -> u32 {
+        let p = palette_rgb(*i);
+        (0..3)
+            .map(|k| c[k].abs_diff(p[k]) as u32)
+            .map(|d| d * d)
+            .sum()
+    };
+    (16..=255).min_by_key(distance).unwrap_or(16)
+}
+
+/// A truecolor value; a terminal without truecolor gets the nearest of its 256 colors.
 fn rgb(r: u8, g: u8, b: u8) -> ColorAttribute {
     ColorAttribute::TrueColorWithPaletteFallback(
         SrgbaTuple::from((r, g, b)),
-        termwiz::color::AnsiColor::White.into(),
+        nearest_256([r, g, b]),
     )
 }
 
@@ -179,6 +206,71 @@ pub fn luminance(r: u8, g: u8, b: u8) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without truecolor the themes keep their contrast: text stays apart from what it is
+    /// drawn on, and no color collapses into another's.
+    #[test]
+    fn ui_051_themes_stay_readable_in_256_colors() {
+        use termwiz::caps::{Capabilities, ColorLevel, ProbeHints};
+        use termwiz::cell::{AttributeChange, CellAttributes};
+        use termwiz::render::terminfo::TerminfoRenderer;
+        use termwiz::surface::{Change, Surface};
+        let index = |c: ColorAttribute| match c {
+            ColorAttribute::TrueColorWithPaletteFallback(_, i) => i,
+            c => panic!("{c:?}"),
+        };
+        for t in [
+            Theme::dark(),
+            Theme::light(),
+            Theme::from_palette(&femux_plugin_theme::high_contrast()),
+        ] {
+            for bg in [t.bar_bg, t.overlay_bg] {
+                for fg in [t.text, t.bar_fg, t.muted, t.accent, t.warn, t.ok, t.error] {
+                    let (f, b) = (palette_rgb(index(fg)), palette_rgb(index(bg)));
+                    let d = (luminance(f[0], f[1], f[2]) - luminance(b[0], b[1], b[2])).abs();
+                    assert!(d > 0.2, "{f:?} on {b:?}: {d}");
+                }
+            }
+            assert_ne!(index(t.accent), index(t.accent_fg));
+            assert_ne!(index(t.selection), index(t.overlay_bg));
+        }
+        // What reaches a 256-color terminal.
+        let caps = Capabilities::new_with_hints(
+            ProbeHints::default()
+                .term(Some("xterm-256color".into()))
+                .color_level(Some(ColorLevel::TwoFiftySix)),
+        )
+        .unwrap();
+        let t = Theme::dark();
+        let mut next = Surface::new(10, 1);
+        let mut a = CellAttributes::default();
+        a.set_foreground(t.text).set_background(t.bar_bg);
+        next.add_change(Change::AllAttributes(a));
+        next.add_change(Change::Attribute(AttributeChange::Background(t.bar_bg)));
+        next.add_change("tab");
+        let mut r = TerminfoRenderer::new(caps);
+        let out = crate::paint(&mut r, &Surface::new(10, 1), &next, false).unwrap();
+        let out = String::from_utf8_lossy(&out).into_owned();
+        assert!(!out.contains("38;2;") && !out.contains("48;2;"), "{out:?}");
+        assert!(
+            out.contains(&format!("48;5;{}", index(t.bar_bg))),
+            "{out:?}"
+        );
+        assert!(out.contains(&format!("38;5;{}", index(t.text))), "{out:?}");
+    }
+
+    #[test]
+    fn nearest_palette_entries() {
+        assert_eq!(nearest_256([0, 0, 0]), 16);
+        assert_eq!(nearest_256([255, 255, 255]), 231);
+        assert_eq!(nearest_256([255, 0, 0]), 196);
+        assert_eq!(nearest_256([95, 135, 175]), 67);
+        assert_eq!(nearest_256([128, 128, 128]), 244);
+        // Every fixed entry is its own nearest (or an equal color's).
+        for i in 16..=255u8 {
+            assert_eq!(palette_rgb(nearest_256(palette_rgb(i))), palette_rgb(i));
+        }
+    }
 
     #[test]
     fn plugin_palettes_win_and_their_errors_fall_back() {

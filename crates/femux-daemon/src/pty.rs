@@ -126,8 +126,15 @@ pub fn foreground(master: &impl AsFd) -> Option<u32> {
     tcgetpgrp(master).ok().map(|p| p.as_raw() as u32)
 }
 
-/// Sends `sig` to process group `pgid`.
+/// Sends `sig` to process group `pgid`. 0 (a pane whose process has not started) is refused:
+/// to `killpg` it means the caller's own group.
 pub fn signal_group(pgid: u32, sig: Signal) -> io::Result<()> {
+    if pgid == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the pane has no process yet",
+        ));
+    }
     killpg(Pid::from_raw(pgid as i32), sig).map_err(io::Error::from)
 }
 
@@ -211,6 +218,14 @@ mod tests {
     }
 
     use super::*;
+
+    /// Group 0 means the caller's own group: the daemon and whatever started it. Tried with
+    /// SIGWINCH, which is ignored by default, so a regression only fails the test.
+    #[test]
+    fn signals_never_go_to_the_daemons_own_group() {
+        let e = signal_group(0, Signal::SIGWINCH).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn env_filter_matches_names_and_prefixes() {

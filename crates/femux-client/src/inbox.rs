@@ -174,6 +174,47 @@ pub fn said_line(rows: &[String]) -> String {
         .unwrap_or_default()
 }
 
+/// The keys that answer what an agent's screen asks, for `y`, `n` or `a` (REQ-UI-044,
+/// 0.11.3), read off its last eight non-blank rows, the lowest question first:
+///
+/// - a menu with a choice selected (`❯ 1. Yes`): Enter takes that choice, whatever letter was
+///   typed before it. So `n` is Escape, which these menus take as no, and `y` is Enter only
+///   while the selected choice says yes;
+/// - a typed yes/no (`[y/N]`, `(Y)es/(N)o`): the letter, then Enter.
+///
+/// `None` when it asks neither: nothing safe to type.
+pub fn answer_keys<'a>(rows: &[String], key: &'a str) -> Option<Vec<&'a str>> {
+    let tail = rows.iter().rev().filter(|r| !r.trim().is_empty()).take(8);
+    for row in tail {
+        if let Some(choice) = selected_choice(row) {
+            let choice = choice.to_lowercase();
+            let yes = ["yes", "allow", "approve", "accept"]
+                .iter()
+                .any(|w| choice.starts_with(w));
+            return match key {
+                "n" => Some(vec!["escape"]),
+                "y" if yes => Some(vec!["enter"]),
+                _ => None,
+            };
+        }
+        let low = row.to_lowercase();
+        if ["y/n", "yes/no", "(y)es", "[y]"]
+            .iter()
+            .any(|p| low.contains(p))
+        {
+            return Some(vec![key, "enter"]);
+        }
+    }
+    None
+}
+
+/// The text of a selected menu choice: `Yes` for `❯ 1. Yes`.
+fn selected_choice(row: &str) -> Option<&str> {
+    let rest = row.trim_start().strip_prefix(['❯', '›', '>'])?.trim_start();
+    let (number, text) = rest.split_once(". ")?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then(|| text.trim())
+}
+
 /// What the right edge of a row offers.
 pub fn row_hint(e: &Entry) -> &'static str {
     match e.state.as_str() {
@@ -426,6 +467,33 @@ mod tests {
         assert_eq!(said_line(&rows("╭────╮\n>\n╰────╯\n")), "╰────╯");
         assert_eq!(said_line(&rows("  plain  \n\n")), "plain");
         assert_eq!(said_line(&[]), "");
+    }
+
+    #[test]
+    fn ui_044_answers_fit_what_the_screen_asks() {
+        let ask = |s: &str, key: &'static str| {
+            answer_keys(&s.lines().map(str::to_owned).collect::<Vec<_>>(), key)
+        };
+        let menu =
+            "Do you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No (esc)\n";
+        assert_eq!(ask(menu, "y"), Some(vec!["enter"]));
+        assert_eq!(ask(menu, "n"), Some(vec!["escape"]));
+        assert_eq!(ask(menu, "a"), None);
+        // The selection has moved: Enter would not mean yes.
+        let moved = "Proceed?\n  1. Yes\n› 2. No, tell it what to do\n";
+        assert_eq!(ask(moved, "y"), None);
+        assert_eq!(ask(moved, "n"), Some(vec!["escape"]));
+        for typed in [
+            "Overwrite? [y/N]",
+            "Run it? (Y)es/(N)o [Yes]:",
+            "ok (yes/no)?",
+        ] {
+            assert_eq!(ask(typed, "n"), Some(vec!["n", "enter"]), "{typed}");
+        }
+        // Not asking, or asking something else.
+        for none in ["Which region?\n>", "● Done.\n\n❯\n", "$", ""] {
+            assert_eq!(ask(none, "y"), None, "{none}");
+        }
     }
 
     #[test]

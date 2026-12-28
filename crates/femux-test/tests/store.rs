@@ -330,6 +330,14 @@ async fn store_005_reruns_are_staggered() {
     wait_started(&mut c, &panes[0]).await;
     // The second re-run waits one stagger after the first.
     assert_eq!(info(&mut c, &panes[1]).await.pid, 0, "started too early");
+    // Nothing to signal yet: refused, not sent to the daemon's own process group (REQ-PTY-004).
+    let r = c
+        .call(PaneSignal {
+            pane_id: panes[1].clone(),
+            sig: Signal::Sigwinch,
+        })
+        .await;
+    assert!(r.unwrap_err().message.contains("no process"));
     wait_started(&mut c, &panes[1]).await;
     assert!(started.elapsed() >= Duration::from_millis(1400));
 }
@@ -493,4 +501,39 @@ async fn server_reload_applies_the_config_or_changes_nothing() {
     c.call(SessionKill { name: "s".into() }).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!h.handle.as_ref().unwrap().is_finished());
+}
+
+/// Panes that cannot come back (here: the shell is gone) do not take the saved state with
+/// them: the next snapshot replaces the store, so a copy is kept first.
+#[tokio::test(flavor = "multi_thread")]
+async fn store_004_a_partial_restore_keeps_a_copy_of_the_store() {
+    let mut h = Harness::start();
+    let mut c = h.client().await;
+    let (_, pane) = c.new_session("s").await;
+    c.call(StoreSnapshot {}).await.unwrap();
+    drop(c);
+    let shell = h.cfg.shell.clone();
+    h.restart_with(|c| {
+        c.restore.enabled = true;
+        c.shell = "/nonexistent/sh".into();
+    });
+    let mut c = h.client().await;
+    assert!(c.call(SessionList {}).await.unwrap().sessions.is_empty());
+    c.call(StoreSnapshot {}).await.unwrap();
+    drop(c);
+    h.stop();
+    let copies: Vec<_> = std::fs::read_dir(h.dir.path().join("state/session-backups"))
+        .expect("a copy was kept")
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    // The copy is a whole store: a daemon with a working shell restores from it.
+    let db = h.cfg.db.clone().unwrap();
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", db.display()));
+    }
+    std::fs::copy(&copies[0], &db).unwrap();
+    h.restart_with(|c| c.shell = shell);
+    let mut c = h.client().await;
+    assert_eq!(info(&mut c, &pane).await.id, pane);
 }

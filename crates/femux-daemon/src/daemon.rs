@@ -346,7 +346,11 @@ impl Daemon {
     /// The environment a pane's process sees, filtered by `[env] allow` for persistence.
     fn saved_env(&self, env: &[(String, String)]) -> BTreeMap<String, String> {
         let allow = self.settings.lock().unwrap().env_allow.clone();
-        let mut all: Vec<(String, String)> = std::env::vars().collect();
+        // Not `vars()`, which panics on a variable that is not UTF-8. The store keeps text, so
+        // such a variable is not saved; the pane itself inherits it.
+        let mut all: Vec<(String, String)> = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect();
         all.extend(env.iter().cloned());
         pty::filter_env(&all, &allow).into_iter().cloned().collect()
     }
@@ -957,7 +961,7 @@ impl Daemon {
             Err(req) => req,
         };
         let mut st = self.state.lock().unwrap();
-        let resp = self.dispatch(&mut st, conn, req);
+        let resp = contained(|| self.dispatch(&mut st, conn, req));
         if std::mem::take(&mut st.exit_requested) {
             conn.exit.set(true);
         }
@@ -1962,6 +1966,19 @@ impl Daemon {
     }
 }
 
+/// Runs a request handler; a panic in it is that request's error, not the daemon's end. The
+/// caller holds the state lock outside `f`: unwinding past the guard would poison the lock,
+/// and every later request would fail in a daemon that still accepts connections. The panic
+/// hook has logged the panic (REQ-LOG-005).
+fn contained<T>(f: impl FnOnce() -> R<T>) -> R<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err((
+            m::ErrorCode::Internal,
+            "femux hit a bug handling this request; see `femux debug path`".into(),
+        ))
+    })
+}
+
 fn placeholder_fd() -> R<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>> {
     // Replaced by start_process; a pipe end keeps the type simple until then.
     let (r, _w) = nix::unistd::pipe().map_err(|e| (m::ErrorCode::Internal, e.to_string()))?;
@@ -2325,6 +2342,21 @@ pub fn to_proto_level(l: Option<femux_log::Level>) -> m::LogLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panicking_request_fails_alone_and_leaves_the_lock_usable() {
+        let state = Mutex::new(1);
+        let r: R<()> = {
+            let mut st = state.lock().unwrap();
+            contained(|| {
+                *st += 1;
+                panic!("bug");
+            })
+        };
+        assert_eq!(r.unwrap_err().0, m::ErrorCode::Internal);
+        assert_eq!(*state.lock().unwrap(), 2, "not poisoned");
+        assert_eq!(contained(|| Ok(3)).unwrap(), 3);
+    }
 
     #[test]
     fn osc7_urls_become_paths() {
