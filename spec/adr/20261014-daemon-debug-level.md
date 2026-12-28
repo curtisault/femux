@@ -1,6 +1,13 @@
-# ADR-024: Protocol schema additions for 0.11.1
+---
+status: accepted
+date: 2026-10-14
+release: 0.11.1
+requirements: [PROTO-010, LOG-003]
+superseded-by: null
+cited-as: ADR-024
+---
 
-Date: 2026-10-14 · Status: accepted · Requirements: PROTO-010, LOG-003
+# The daemon sets the debug level, and clients follow
 
 0.11.1 adds a log and a debug mode (SPEC §3.9). A running daemon must be switched into debug mode without a restart, and the clients attached to it must follow. All changes are additive (REQ-PROTO-012). Both live under the existing `server` feature, so the handshake does not change.
 

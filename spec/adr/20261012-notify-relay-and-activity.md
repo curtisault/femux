@@ -1,6 +1,13 @@
-# ADR-018: Protocol schema additions for 0.4.0
+---
+status: accepted
+date: 2026-10-12
+release: 0.4.0
+requirements: [PROTO-010, UI-033, UI-040, NOTIFY-001]
+superseded-by: null
+cited-as: ADR-018
+---
 
-Date: 2026-10-12 · Status: accepted · Requirements: PROTO-010, UI-033, UI-040, NOTIFY-001 (groundwork)
+# The daemon relays notifications and records last activity
 
 The navigators and the info bar needed two additions. Both are additive (REQ-PROTO-012).
 

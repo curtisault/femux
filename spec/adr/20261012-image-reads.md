@@ -1,6 +1,13 @@
-# ADR-021: Protocol schema additions for 0.7.0
+---
+status: accepted
+date: 2026-10-12
+release: 0.7.0
+requirements: [PROTO-010, GFX-001, GFX-002, GFX-003, GFX-004, UI-052]
+superseded-by: null
+cited-as: ADR-021
+---
 
-Date: 2026-10-12 · Status: accepted · Requirements: PROTO-010, GFX-001..004, UI-052
+# Clients read each image once, in chunks or shared memory
 
 Images live in the daemon (REQ-GFX-001): libghostty-vt parses Kitty graphics per pane, and femux-vt decodes sixels into Kitty images before libghostty-vt sees them (REQ-GFX-002), so the protocol only knows Kitty images. Clients draw them on the host terminal. All changes are additive except the new required fields of `ImagePlacement`, which no client used before 0.7.0 (frames always carried an empty list).
 

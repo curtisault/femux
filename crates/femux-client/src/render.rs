@@ -77,7 +77,13 @@ impl Canvas<'_> {
             return x;
         }
         let avail = self.w - x;
-        let text: String = text.chars().take(avail).collect();
+        // Titles and metadata come from any program (REQ-SEC-003): a newline would move the
+        // cursor, and a C1 control reach the host.
+        let text: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(avail)
+            .collect();
         let n = text.chars().count();
         self.s.add_change(Change::CursorPosition {
             x: Position::Absolute(x),

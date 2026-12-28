@@ -14,6 +14,24 @@ fn read(p: &str) -> String {
     std::fs::read_to_string(root().join(p)).unwrap_or_else(|e| panic!("{p}: {e}"))
 }
 
+/// Every feature spec under `spec/`, joined: one directory per area, one file per feature.
+fn feature_specs() -> String {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root().join("spec"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir() && !p.ends_with("adr") && !p.ends_with("design"))
+        .flat_map(|d| std::fs::read_dir(d).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Dependency names in a manifest's [dependencies] table.
 fn deps(manifest: &str) -> Vec<String> {
     let text = read(manifest);
@@ -188,7 +206,7 @@ fn plug_004_built_in_list_matches_crates_and_milestones() {
             "{name} is versioned {milestone}.0"
         );
     }
-    let spec = read("spec/SPEC.md");
+    let spec = read("spec/plugins/plugin-model.md");
     for (name, milestone) in femux_plugin::BUILT_IN {
         assert!(
             spec.contains(&format!("`{name}` ({milestone})")),
@@ -299,69 +317,172 @@ fn build_003_ci_runs_lint_and_tests() {
     }
 }
 
-/// REQ-TEST-002: every requirement of a shipped milestone has a passing test in conformance.md.
+/// Requirement IDs and the lines that define them, in the feature specs.
+fn requirements() -> Vec<(String, String)> {
+    feature_specs()
+        .lines()
+        .filter_map(|l| {
+            // `- REQ-AGT-001 (tier 1, authoritative): …`: the id ends at a colon or a blank.
+            let id = l.strip_prefix("- REQ-")?.split([':', ' ']).next()?;
+            Some((format!("REQ-{id}"), l.to_owned()))
+        })
+        .collect()
+}
+
+/// The code spans of `text`.
+fn code_spans(text: &str) -> impl Iterator<Item = &str> {
+    text.split('`').skip(1).step_by(2)
+}
+
+/// REQ-TEST-002: every requirement has a passing test in conformance.md, unless it is deferred,
+/// and every test listed there exists.
 #[test]
-fn test_002_every_milestone_requirement_is_mapped() {
-    let spec = read("spec/SPEC.md");
-    // §13, 0.1.0: ARCH-*, PTY-*, VT-001–005, QRY-*, SESS-*, VIEW-*, EVT-*, LIFE-001–002, PROTO-*, BUILD-*.
-    // §13, 0.2.0: UI-001–012, UI-020–021, UI-043, UI-050–053, CLI-*, plus PLUG-* (built for its plugins).
-    // §13, 0.3.0: STORE-*, CFG-*.
-    // §13, 0.5.0: AGT-*, NOTIFY-*, UI-044.
-    let whole = [
-        "ARCH", "PTY", "QRY", "SESS", "VIEW", "EVT", "PROTO", "BUILD", "CLI", "PLUG", "STORE",
-        "CFG", "AGT", "NOTIFY",
-    ];
-    let ranged = [
-        ("VT", 1..=5),
-        ("LIFE", 1..=2),
-        ("UI", 1..=12),
-        ("UI", 20..=21),
-        ("UI", 43..=43),
-        ("UI", 50..=53),
-        // §13, 0.4.0: UI-030–033, UI-040–042.
-        ("UI", 30..=33),
-        ("UI", 40..=42),
-        ("UI", 44..=44),
-        // §13, 0.11.0: UI-045 and UI-046 (AGT-002/004 and UI-044 are mapped above).
-        ("UI", 45..=46),
-        // §13, 0.6.0: SEC-007 (PROTO-003 is part of PROTO-*).
-        ("SEC", 7..=7),
-        // §13, 0.7.0: GFX-*.
-        ("GFX", 1..=4),
-        // §13, 0.9.0: SEC-002 and SEC-004 (VT-002 and UI-053 are mapped above).
-        ("SEC", 2..=2),
-        ("SEC", 4..=4),
-        // §13, 0.11.1: LOG-001–008.
-        ("LOG", 1..=8),
-    ];
-    let mut want = std::collections::BTreeSet::new();
-    for line in spec.lines() {
-        let Some(rest) = line.strip_prefix("- REQ-") else {
-            continue;
-        };
-        let id = rest.split(':').next().unwrap();
-        let Some((family, num)) = id.split_once('-') else {
-            continue;
-        };
-        // `- REQ-AGT-001 (tier 1, authoritative): …`: the id ends at the first blank.
-        let num = num.split_whitespace().next().unwrap();
-        let n: u32 = num.parse().unwrap();
-        if whole.contains(&family) || ranged.iter().any(|(f, r)| *f == family && r.contains(&n)) {
-            // Deferred requirements are not part of the milestone.
-            if !line.contains("(Deferred") {
-                want.insert(format!("REQ-{family}-{num}"));
-            }
-        }
-    }
-    assert!(want.len() > 40, "{want:?}");
+fn test_002_every_requirement_is_mapped_to_tests_that_exist() {
     let conf = read("spec/conformance.md");
-    let mut bad = Vec::new();
-    for req in &want {
-        let row = conf.lines().find(|l| l.starts_with(&format!("| {req} |")));
-        match row.map(|r| r.split('|').map(str::trim).collect::<Vec<_>>()) {
-            Some(cols) if cols[2] != "–" && !cols[2].is_empty() && cols[3] == "pass" => {}
-            other => bad.push(format!("{req}: {other:?}")),
+    let rows: Vec<Vec<&str>> = conf
+        .lines()
+        .filter(|l| l.starts_with("| "))
+        .map(|l| l.split('|').map(str::trim).collect())
+        .collect();
+    let all = requirements();
+    assert!(all.len() > 100, "{}", all.len());
+    let unmapped: Vec<&String> = all
+        .iter()
+        .filter(|(_, line)| !line.contains("(Deferred"))
+        .map(|(id, _)| id)
+        .filter(|id| {
+            !rows
+                .iter()
+                .any(|r| r[1].contains(id.as_str()) && r[2].contains('`') && r[3] == "pass")
+        })
+        .collect();
+    assert!(unmapped.is_empty(), "without a passing test: {unmapped:?}");
+
+    let code: String = rust_files(&root().join("crates"))
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .filter(|p| !p.components().any(|c| c.as_os_str() == "zig"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    let gone: Vec<&str> = rows
+        .iter()
+        .flat_map(|r| code_spans(r[2]))
+        .filter_map(|t| t.rsplit_once("::"))
+        .map(|(_, name)| name)
+        .filter(|n| *n != "*" && !code.contains(&format!("fn {n}(")))
+        .collect();
+    assert!(gone.is_empty(), "listed but not in the code: {gone:?}");
+}
+
+/// Every markdown file under `dir`.
+fn markdown(dir: &str) -> Vec<PathBuf> {
+    rust_files(&root().join(dir))
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .collect()
+}
+
+/// The relative files `text` links to, without anchors.
+fn links(text: &str) -> Vec<String> {
+    text.split("](")
+        .skip(1)
+        .filter_map(|r| r.split([')', '#']).next())
+        .filter(|l| !l.is_empty() && !l.contains("://") && !l.contains(char::is_whitespace))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn test_007_spec_links_resolve_and_every_feature_is_mapped() {
+    for file in markdown("spec") {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for l in links(&text) {
+            let to = file.parent().unwrap().join(&l);
+            assert!(to.exists(), "{}: broken link {l}", file.display());
         }
     }
-    assert!(bad.is_empty(), "unmapped or failing: {bad:#?}");
+    let map = links(&read("spec/SPEC.md"));
+    for area in std::fs::read_dir(root().join("spec")).unwrap() {
+        let area = area.unwrap().path();
+        let name = area.file_name().unwrap().to_str().unwrap().to_owned();
+        if !area.is_dir() || name == "adr" || name == "design" {
+            continue;
+        }
+        for file in markdown(&format!("spec/{name}")) {
+            let file = format!("{name}/{}", file.file_name().unwrap().to_str().unwrap());
+            assert!(map.contains(&file), "SPEC.md does not map {file}");
+        }
+    }
+}
+
+#[test]
+fn test_007_requirement_ids_are_defined_once() {
+    let mut seen = std::collections::BTreeSet::new();
+    for (id, _) in requirements() {
+        assert!(seen.insert(id.clone()), "{id} is defined twice");
+    }
+}
+
+/// `YYYYMMDD-<short-name>.md`, dated as its front matter says, and in the index.
+#[test]
+fn test_007_decision_records_are_named_and_listed() {
+    let index = links(&read("spec/adr/README.md"));
+    for file in markdown("spec/adr") {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        if name == "README.md" {
+            continue;
+        }
+        let (date, slug) = name.split_once('-').unwrap_or((name, ""));
+        assert!(
+            date.len() == 8 && date.chars().all(|c| c.is_ascii_digit()),
+            "{name} does not start with a date"
+        );
+        let words = slug.trim_end_matches(".md").split('-').count();
+        assert!((2..=5).contains(&words), "{name}: use two to five words");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let dated = format!("date: {}-{}-{}", &date[..4], &date[4..6], &date[6..]);
+        assert!(text.lines().any(|l| l == dated), "{name} lacks `{dated}`");
+        assert!(index.contains(&name.to_owned()), "README.md lacks {name}");
+    }
+}
+
+/// ARCHITECTURE.md's crate table: every crate, and the femux crates each one uses.
+#[test]
+fn test_007_architecture_lists_every_crate() {
+    let uses = |manifest: &str| -> Vec<String> {
+        deps(manifest)
+            .into_iter()
+            .filter(|d| d.starts_with("femux-") && !d.starts_with("femux-plugin-"))
+            .collect()
+    };
+    let mut want = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(root().join("crates")).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        if name.starts_with("femux-") {
+            want.insert(name.clone(), uses(&format!("crates/{name}/Cargo.toml")));
+        }
+    }
+    let plugins = plugin_dirs()
+        .iter()
+        .flat_map(|p| uses(&format!("crates/plugins/{p}/Cargo.toml")))
+        .collect();
+    want.insert("plugins/*".to_owned(), plugins);
+    for used in want.values_mut() {
+        used.sort();
+        used.dedup();
+    }
+
+    let text = read("spec/ARCHITECTURE.md");
+    let (_, table) = text.split_once("\n| Crate |").expect("the crate table");
+    let listed: std::collections::BTreeMap<String, Vec<String>> = table
+        .lines()
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+        .map(|l| {
+            let cells: Vec<&str> = l.split('|').map(str::trim).collect();
+            let used = code_spans(cells[3]).map(str::to_owned).collect();
+            (cells[1].trim_matches('`').to_owned(), used)
+        })
+        .collect();
+    assert_eq!(listed, want, "ARCHITECTURE.md (left), manifests (right)");
 }

@@ -1,6 +1,13 @@
-# ADR-017: Protocol schema additions for 0.3.0
+---
+status: accepted
+date: 2026-10-12
+release: 0.3.0
+requirements: [PROTO-010, STORE-003, STORE-004, STORE-008, CFG-002]
+superseded-by: null
+cited-as: ADR-017
+---
 
-Date: 2026-10-12 · Status: accepted · Requirements: PROTO-010, STORE-003, STORE-004, STORE-008, CFG-002, ADR-013
+# Restored panes are marked, and reload is a request
 
 Persistence, restore and `femux reload` needed four additions. All are additive (REQ-PROTO-012).
 

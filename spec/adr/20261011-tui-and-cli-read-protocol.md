@@ -1,6 +1,13 @@
-# ADR-016: Protocol schema additions for 0.2.0
+---
+status: accepted
+date: 2026-10-11
+release: 0.2.0
+requirements: [PROTO-010, UI-011, UI-012, UI-020, UI-021, PLUG-004]
+superseded-by: null
+cited-as: ADR-016
+---
 
-Date: 2026-10-11 · Status: accepted · Requirements: PROTO-010, UI-011, UI-012, UI-020, UI-021, PLUG-004 (`clipboard`), copy mode (§5.1)
+# The TUI and CLI read everything from the protocol
 
 Building the TUI client, the CLI and the `clipboard` plugin needed data the 0.1 schema (ADR-015)
 did not carry. Each addition is the smallest field that lets the client stay a pure consumer of
