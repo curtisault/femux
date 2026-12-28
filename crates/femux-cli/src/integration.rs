@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-pub const AGENTS: &[&str] = &["claude-code", "codex", "opencode", "cursor"];
+pub const AGENTS: &[&str] = &["claude-code", "codex", "opencode", "cursor", "omp"];
 
 /// The marker every written hook carries, so uninstall can find it.
 const MARK: &str = "femux integration hook";
@@ -21,6 +21,13 @@ fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .filter(|v| !v.is_empty())
         .map_or_else(|| home().join(".codex"), PathBuf::from)
+}
+
+/// omp's agent directory: `$PI_CODING_AGENT_DIR`, else `~/.omp/agent`.
+fn omp_home() -> PathBuf {
+    std::env::var_os("PI_CODING_AGENT_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| home().join(".omp/agent"), PathBuf::from)
 }
 
 /// The files each agent keeps its hooks in; the first is the one `install` reports.
@@ -40,6 +47,7 @@ pub fn hook_files(agent: &str) -> Result<Vec<PathBuf>, String> {
             vec![dir.join("plugins/femux.js"), dir.join("plugin/femux.js")]
         }
         "cursor" => vec![home().join(".cursor/hooks.json")],
+        "omp" => vec![omp_home().join("extensions/femux.ts")],
         _ => {
             return Err(format!(
                 "unknown agent {agent:?}; one of {}",
@@ -216,6 +224,62 @@ export const FemuxPlugin = async ({{ $ }}) => ({{
     )
 }
 
+/// omp: an extension that sends its events under Claude Code's names, one at a time so they
+/// arrive in order. Only the session the user sees counts, not subagents or an omp that omp runs.
+fn omp_extension() -> String {
+    format!("// {MARK}: forwards omp events to femux (REQ-AGT-005).\n{OMP_EXTENSION}")
+}
+
+const OMP_EXTENSION: &str = r#"// @ts-nocheck
+import { spawn } from "node:child_process";
+
+export default function (pi) {
+  if (!process.env.FEMUX_PANE || process.env.OMPCODE === "1") return;
+  let queue = Promise.resolve();
+  const send = (payload) =>
+    new Promise((done) => {
+      try {
+        const child = spawn("femux", ["integration", "hook", "omp"], {
+          stdio: ["pipe", "ignore", "ignore"],
+          timeout: 5000,
+        });
+        child.on("error", done);
+        child.on("exit", done);
+        child.stdin.on("error", () => {});
+        child.stdin.end(payload);
+      } catch {
+        done();
+      }
+    });
+  const tell = (name, ctx) => {
+    if (ctx?.hasUI !== true || (ctx.agent?.kind ?? "main") !== "main") return;
+    const session_id = ctx.sessionManager?.getSessionId?.() ?? "";
+    const payload = JSON.stringify({ hook_event_name: name, session_id });
+    queue = queue.then(() => send(payload));
+  };
+  const start = (_event, ctx) =>
+    tell(ctx?.isIdle?.() === false ? "UserPromptSubmit" : "SessionStart", ctx);
+  pi.on("session_start", start);
+  pi.on("session_switch", start);
+  pi.on("agent_start", (_event, ctx) => tell("UserPromptSubmit", ctx));
+  pi.on("tool_approval_requested", (_event, ctx) => tell("PermissionRequest", ctx));
+  pi.on("tool_approval_resolved", (_event, ctx) => tell("PostToolUse", ctx));
+  // `ask` is the tool with which omp puts a question to the user.
+  pi.on("tool_execution_start", (event, ctx) => {
+    if (event.toolName === "ask") tell("PermissionRequest", ctx);
+  });
+  pi.on("tool_execution_end", (event, ctx) => {
+    if (event.toolName === "ask") tell("PostToolUse", ctx);
+  });
+  pi.on("agent_end", (event, ctx) => {
+    if (event.willContinue) return;
+    const last = (event.messages ?? []).findLast((m) => m.role === "assistant");
+    const ends = { aborted: "Interrupt", error: "StopFailure" };
+    tell(ends[last?.stopReason] ?? "Stop", ctx);
+  });
+}
+"#;
+
 /// A hook file's content with femux's hooks in it, or without them (`on` false); empty for a
 /// file that should not exist.
 fn content(agent: &str, p: &Path, text: &str, on: bool) -> Result<String, String> {
@@ -231,7 +295,8 @@ fn content(agent: &str, p: &Path, text: &str, on: bool) -> Result<String, String
         "codex" if on && toml => codex_install(text),
         "codex" if on => pretty(events_install(parse(p, text)?, "codex", CODEX_EVENTS)),
         "opencode" if on && p.parent().is_some_and(|d| d.ends_with("plugins")) => opencode_plugin(),
-        "opencode" => String::new(),
+        "omp" if on => omp_extension(),
+        "opencode" | "omp" => String::new(),
         "codex" if toml => {
             let out = codex_strip(text).join("\n");
             if out.is_empty() { out } else { out + "\n" }
@@ -256,8 +321,10 @@ fn apply(agent: &str, on: bool) -> Result<PathBuf, String> {
     }
     for (p, old, new) in plan {
         match old {
-            // An empty result is femux's own file: the OpenCode plugin.
-            Some(o) if new.is_empty() && o.contains(MARK) && agent == "opencode" => {
+            // An empty result is femux's own file: the OpenCode plugin or the omp extension.
+            Some(o)
+                if new.is_empty() && o.contains(MARK) && ["opencode", "omp"].contains(&agent) =>
+            {
                 std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display()))?;
             }
             None if new.is_empty() => {}

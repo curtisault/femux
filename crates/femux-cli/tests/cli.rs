@@ -407,6 +407,14 @@ fn integration_install_hook_and_uninstall() {
     assert!(status.contains("cursor       not installed"), "{status}");
     env.run(&["integration", "install", "opencode"]);
     assert!(home.join("config/opencode/plugins/femux.js").exists());
+    env.run(&["integration", "install", "omp"]);
+    let omp = home.join(".omp/agent/extensions/femux.ts");
+    let text = std::fs::read_to_string(&omp).unwrap();
+    assert!(text.contains("tool_approval_requested"), "{text}");
+    let status = env.run(&["integration", "status"]);
+    assert!(status.contains("omp          installed"), "{status}");
+    env.run(&["integration", "uninstall", "omp"]);
+    assert!(!omp.exists());
     env.run(&["integration", "install", "cursor"]);
     assert!(
         std::fs::read_to_string(home.join(".cursor/hooks.json"))

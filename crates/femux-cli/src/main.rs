@@ -305,7 +305,7 @@ enum ConfigCmd {
 
 #[derive(Subcommand)]
 enum IntegrationCmd {
-    /// Write the agent's hook config: claude-code, codex, opencode or cursor.
+    /// Write the agent's hook config: claude-code, codex, opencode, cursor or omp.
     Install { agent: String },
     /// Remove what install wrote.
     Uninstall { agent: String },

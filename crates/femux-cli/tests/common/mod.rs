@@ -40,6 +40,7 @@ impl Env {
             )
             .env("TERM", "xterm-256color")
             .env_remove("CODEX_HOME")
+            .env_remove("PI_CODING_AGENT_DIR")
             .env_remove("FEMUX_SOCKET")
             .env_remove("FEMUX_PANE");
         c

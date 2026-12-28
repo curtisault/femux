@@ -85,7 +85,7 @@ femux tracks coding agents per pane as `working`, `blocked`, `done`, `error`, `e
 `idle`. Agent hooks are the most reliable source, so install them for the agents you use:
 
 ```sh
-femux integration install claude-code    # or codex, opencode, cursor
+femux integration install claude-code    # or codex, opencode, cursor, omp
 ```
 
 Without hooks, femux falls back to OSC progress reports, then to the process state on Linux,

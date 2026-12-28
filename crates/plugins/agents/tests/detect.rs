@@ -380,6 +380,33 @@ async fn agt_004_output_after_an_answered_hook_question_is_working() {
     r.expect("working", "heuristic").await;
 }
 
+/// omp animates its screen while it asks, and its hooks report the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn agt_004_an_agent_that_reports_answers_stays_blocked_until_it_does() {
+    let mut r = rig(settings(false)).await;
+    let claude = r.claude();
+    r.run(&format!(
+        "{} -c 'while :; do echo frame; sleep 0.1; done'",
+        claude.display()
+    ))
+    .await;
+    r.expect("working", "heuristic").await;
+    let hook = |s| {
+        [
+            ("agent.name", "omp"),
+            ("agent.source", "hook"),
+            ("agent.state", s),
+        ]
+    };
+    r.set(&hook("blocked")).await;
+    r.expect("blocked", "hook").await;
+    // Well past the hold, and past the once-a-second look at the screen.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    r.expect("blocked", "hook").await;
+    r.set(&hook("working")).await;
+    r.expect("working", "hook").await;
+}
+
 /// A state from before the plugin started (the daemon restarted) is about a process that is
 /// gone; the agent's session id stays, to resume it.
 #[tokio::test(flavor = "multi_thread")]

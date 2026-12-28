@@ -26,7 +26,13 @@ pub const KNOWN_AGENTS: &[&str] = &[
     "amp",
     "crush",
     "qwen",
+    "omp",
+    "pi",
 ];
+
+/// Agents whose hooks also tell when a question is answered. They may animate the screen while
+/// they wait, so output says nothing about their `blocked`.
+const TELLS_ANSWERS: &[&str] = &["omp"];
 
 /// After `exited`, how long until `idle` (REQ-AGT-002: "exited then idle").
 const EXITED_FOR_MS: u64 = 1000;
@@ -102,6 +108,20 @@ struct Watch {
     screen_for: Option<Source>,
     /// When `agent.evidence` was last written.
     evidence_at: u64,
+}
+
+impl Watch {
+    /// Blocked on a question whose answer a hook will report: no lower tier may end it.
+    fn awaits_hook(&self) -> bool {
+        self.name
+            .as_deref()
+            .is_some_and(|n| TELLS_ANSWERS.contains(&n))
+            && self
+                .tracker
+                .current
+                .as_ref()
+                .is_some_and(|c| c.source == Source::Hook && c.state == "blocked" && c.at != 0)
+    }
 }
 
 pub fn is_agent(cmd: &str) -> bool {
@@ -282,6 +302,7 @@ impl Agents {
         if source.tier() == 1 || (source.tier() == 2 && self.settings.process_tier) {
             w.tier12 = true;
         }
+        let hold = if w.awaits_hook() { u64::MAX } else { hold };
         let before = w.tracker.current.clone();
         if !w.tracker.propose(state, source, now, hold) {
             // REQ-LOG-005: why an offer was not taken. A tier repeating itself every tick is
@@ -476,7 +497,11 @@ impl Agents {
                     && now.saturating_sub(c.at) >= hold
                     && w.last_output > c.at
             });
-            if !answered || quiet >= after || now.saturating_sub(w.checked_at) < 1000 {
+            if !answered
+                || w.awaits_hook()
+                || quiet >= after
+                || now.saturating_sub(w.checked_at) < 1000
+            {
                 return Vec::new();
             }
             w.checked_at = now;
@@ -854,7 +879,7 @@ mod tests {
         assert_eq!(is("Proceed? (y/n) y\nall-done"), "done");
         assert_eq!(is("Done. Want me to open a PR?"), "done");
         assert_eq!(is("❯ 1. Yes\n  2. No\n\nEsc to cancel"), "blocked");
-        assert!(is_agent("claude") && !is_agent("vim"));
+        assert!(is_agent("claude") && is_agent("omp") && !is_agent("vim"));
     }
 
     #[test]

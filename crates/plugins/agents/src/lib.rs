@@ -181,6 +181,7 @@ fn resume_line(session: &str) -> Option<String> {
         "codex" => "codex resume",
         "opencode" => "opencode --session",
         "cursor" => "cursor-agent --resume",
+        "omp" => "omp --resume",
         _ => return None,
     };
     // Any program in the pane can set metadata: nothing but an id may reach the shell.
@@ -492,6 +493,10 @@ mod resume_tests {
             Some("claude --resume 0f3a-11")
         );
         assert_eq!(resume_line("codex:a").as_deref(), Some("codex resume a"));
+        assert_eq!(
+            resume_line("omp:01-a").as_deref(),
+            Some("omp --resume 01-a")
+        );
         for bad in [
             "claude-code:x; ls",
             "claude-code:$(ls)",
