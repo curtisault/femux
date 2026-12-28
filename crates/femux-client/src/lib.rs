@@ -6,6 +6,7 @@ pub mod app;
 pub mod bindings;
 pub mod config;
 pub mod copy;
+mod glyph;
 pub mod graphics;
 pub mod help;
 pub mod host;
@@ -430,7 +431,7 @@ pub fn paint(
     sync: bool,
 ) -> io::Result<Vec<u8>> {
     let mut changes = vec![Change::CursorVisibility(CursorVisibility::Hidden)];
-    changes.extend(prev.diff_screens(next));
+    changes.extend(glyph::settle(prev.diff_screens(next), next));
     let (cx, cy) = next.cursor_position();
     changes.push(Change::CursorPosition {
         x: Position::Absolute(cx),

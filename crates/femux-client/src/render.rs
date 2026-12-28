@@ -88,6 +88,24 @@ impl Canvas<'_> {
         x + n
     }
 
+    /// Writes one cell of a pane, `width` cells wide there whatever other tables say.
+    fn cell(&mut self, x: usize, y: usize, text: &str, width: usize, a: &CellAttributes) {
+        if y >= self.h || x >= self.w {
+            return;
+        }
+        let text = if x + width > self.w {
+            " ".to_owned()
+        } else {
+            crate::glyph::fit(text, width)
+        };
+        self.s.add_change(Change::CursorPosition {
+            x: Position::Absolute(x),
+            y: Position::Absolute(y),
+        });
+        self.s.add_change(Change::AllAttributes(a.clone()));
+        self.s.add_change(Change::Text(text));
+    }
+
     pub(crate) fn fill(&mut self, x: usize, y: usize, n: usize, ch: char, a: &CellAttributes) {
         if n > 0 {
             let s: String = std::iter::repeat_n(ch, n).collect();
@@ -1173,6 +1191,15 @@ fn draw_screen(
                 attr.set_background(theme.lit_selection(light));
                 attr.set_foreground(theme.text);
             }
+            if !crate::glyph::plain(text) {
+                if let Some(a) = run_attr.take() {
+                    c.put(rx + run_x, sy, &run, &a);
+                    run.clear();
+                }
+                c.cell(rx + x, sy, text, width, &attr);
+                x += width;
+                continue;
+            }
             if run_attr.as_ref() != Some(&attr) {
                 if let Some(a) = run_attr.take() {
                     c.put(rx + run_x, sy, &run, &a);
@@ -1223,8 +1250,9 @@ fn draw_copy(
                 a.set_background(theme.warn);
                 a.set_foreground(theme.accent_fg);
             }
-            c.put(rx + x as usize, sy, &text, &a);
-            x += cell.map(|cl| cl.width.max(1)).unwrap_or(1) as u16;
+            let width = cell.map_or(1, |cl| cl.width.max(1));
+            c.cell(rx + x as usize, sy, &text, width as usize, &a);
+            x += width as u16;
         }
     }
     if cm.typing.is_none() {
