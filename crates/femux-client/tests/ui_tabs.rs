@@ -175,3 +175,53 @@ async fn ui_021_title_precedence() {
     assert_eq!(snap.tabs[0].custom_title.as_deref(), Some("work"));
     assert_eq!(snap.tabs[0].title, "work");
 }
+
+/// REQ-SEC-003: a tab title and pane metadata, which any program can set, are drawn without
+/// their control characters, so they neither move the cursor nor reach the host.
+#[tokio::test(flavor = "multi_thread")]
+async fn sec_003_titles_and_metadata_are_drawn_without_control_characters() {
+    use femux_proto::msg as m;
+    let hostile = "ab\ncd\r\u{1b}[31m\u{9b}2Jef";
+    let clean = "abcd[31m2Jef";
+    let mut d = Drive::new(ClientConfig::default()).await;
+    let (pane, tab) = (d.pane.clone(), d.tab.clone());
+    d.wait_pane_text(&pane, "$").await;
+    d.obs
+        .call(m::TabRename {
+            tab_id: tab,
+            title: hostile.into(),
+        })
+        .await
+        .unwrap();
+    d.until("title", |a| a.model.tabs[0].custom_title.is_some())
+        .await;
+    // Each pane of a split names its agent in a header, in tabs opened with headers on.
+    d.h.daemon().settings.lock().top_row = true;
+    d.press_all(&["ctrl+space", "t"]).await;
+    d.until("second tab", |a| a.model.current != a.model.tabs[0].id)
+        .await;
+    let pane = d.app.model.focused_id().unwrap();
+    d.press_all(&["ctrl+space", "|"]).await;
+    d.until("split", |a| a.model.focused_id().is_some_and(|f| f != pane))
+        .await;
+    let set = [("agent.state", "working"), ("agent.name", hostile)];
+    d.obs
+        .call(m::PaneSetMeta {
+            pane_id: pane.clone(),
+            set: Some(set.map(|(k, v)| (k.into(), v.into())).into()),
+            unset: None,
+        })
+        .await
+        .unwrap();
+    d.until("meta", |a| {
+        a.model.panes[&pane].meta.contains_key("agent.name")
+    })
+    .await;
+    let screen = d.screen();
+    assert!(!screen.replace('\n', "").contains(char::is_control));
+    assert!(strip(&mut d).contains(clean), "{screen}");
+    assert!(
+        screen.lines().any(|l| l.contains('─') && l.contains(clean)),
+        "{screen}"
+    );
+}
